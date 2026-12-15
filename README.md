@@ -7,7 +7,7 @@ Official code for the paper:
 > *The Visual Computer*, 42, 416 (2026) — [DOI: 10.1007/s00371-026-04593-w](https://doi.org/10.1007/s00371-026-04593-w) (open access)
 
 > [!NOTE]
-> Presented at Computer Graphics International 2026 (CGI2026) — Best Presentation Award
+> ⭐ Presented at Computer Graphics International 2026 (CGI2026) — Best Presentation Award
 
 EnvMap-GS reconstructs **"inside-out" outdoor captures**: the camera moves inside a small area (the *navigation area*) but looks out at a much larger environment (sky, mountains, distant buildings). Standard 3D Gaussian Splatting fills these scenes with floaters. EnvMap-GS splits the scene by the distance from the center of the navigation area:
 
