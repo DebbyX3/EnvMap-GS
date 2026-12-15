@@ -7,7 +7,7 @@ import math
 import os
 import argparse
 
-def convert_cylindrical_to_equirectangular(image_path, output_path, src_fov_deg=145.0, out_res=None):
+def convert_cylindrical_to_equirectangular(image_path, output_path, src_fov_deg=120.0, out_res=None):
     """
     Converte una mappa Cilindrica Prospettica (Slit-Scan) in Equirettangolare.
     """
@@ -88,35 +88,18 @@ def convert_cylindrical_to_equirectangular(image_path, output_path, src_fov_deg=
     # 7. Salvataggio
     output_tensor = sampled.squeeze(0).cpu()
     # Ensure output directory exists before saving
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     torchvision.utils.save_image(output_tensor, output_path)
     print(f"Saved: {output_path}")
 
 if __name__ == "__main__":
-    # --- CONFIGURAZIONE ---
-    
-    # Percorso della mappa cilindrica che hai generato
-    INPUT_MAP = "C:\\Users\\User\\Desktop\\Gaussian Splatting\\gaussian-splatting-code\\gaussian-splatting-second-pass\\output\\paper\\fields_deb_eval_th70.0_2ndPass\\output_cylindrical\\v5.1\\env_map_TRUE_slitscan.png"
-    
-    # Dove salvare quella sferica
-    OUTPUT_MAP = "C:\\Users\\User\\Desktop\\Gaussian Splatting\\gaussian-splatting-code\\gaussian-splatting-second-pass\\output\\paper\\fields_deb_eval_th70.0_2ndPass\\output_converted\\env_map_equirectangular_final.png"
-    
-    # IMPORTANTE: Inserisci qui lo stesso numero che c'era nello script di generazione
-    # Nel tuo ultimo script era math.radians(145), quindi 145 gradi.
-    SOURCE_FOV_Y = 145.0
-    
-    # Risoluzione larghezza finale (es. 4096)
-    # Se metti None, usa la stessa dell'input
-    FINAL_RES = 4096 
-    
-    try:
-        # Crea dummy files per test se non esistono o correggi i path
-        if os.path.exists(INPUT_MAP):
-            convert_cylindrical_to_equirectangular(INPUT_MAP, OUTPUT_MAP, SOURCE_FOV_Y, FINAL_RES)
-        else:
-            print(f"Errore: File non trovato {INPUT_MAP}")
-            print("Modifica i percorsi nel blocco __main__.")
-            
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
+    parser = argparse.ArgumentParser(description="Convert the cylindrical slit-scan map of create_cylMap_v5.py "
+                                                 "into an equirectangular environment map (paper, Sec. 3.4.2). "
+                                                 "The poles, outside the vertical field of view, are left black.")
+    parser.add_argument("--input_map", required=True, help="Cylindrical map written by create_cylMap_v5.py.")
+    parser.add_argument("--output_map", required=True, help="Equirectangular map to write (.png).")
+    parser.add_argument("--fov_y", type=float, default=120.0, help="Vertical field of view (degrees) used in create_cylMap_v5.py.")
+    parser.add_argument("--width", type=int, default=None, help="Output width (height = width / 2); default: input width.")
+    args = parser.parse_args()
+
+    convert_cylindrical_to_equirectangular(args.input_map, args.output_map, args.fov_y, args.width)

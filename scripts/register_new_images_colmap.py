@@ -12,7 +12,9 @@ parser = ArgumentParser("Colmap converter")
 
 parser.add_argument("--no_gpu", action='store_true')
 parser.add_argument("--skip_matching", action='store_true')
-parser.add_argument("--exhisting_source_path", "-s", required=True, type=str)
+# '--exhisting_source_path' is the historical spelling, kept for backward compatibility.
+parser.add_argument("--existing_source_path", "--exhisting_source_path", "-s", dest="exhisting_source_path", required=True, type=str,
+                    help="Folder with 'input_test' (the test images) and 'distorted' (copy of the training COLMAP 'distorted' folder).")
 parser.add_argument("--camera", default="OPENCV", type=str)
 parser.add_argument("--colmap_executable", default="", type=str)
 

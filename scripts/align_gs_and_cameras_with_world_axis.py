@@ -929,7 +929,7 @@ parser.add_argument("--save_ply_path", type=str, default=None, help="Path to sav
 parser.add_argument("--save_log_txt", type=str, default=None, help="Path to save log txt.")
 parser.add_argument("--dataset_base_folder", type=str, required=True, help="Dataset base folder.")
 parser.add_argument("--save_images_cameras_folder", type=str, help="Path to folder to save the aligned images.bin and cameras.bin")
-parser.add_argument("--json_path_to_align", type=str, required=True, help="Path to cameras.json file to align.")
+parser.add_argument("--json_path_to_align", type=str, default=None, help="Unused, kept for compatibility: the aligned cameras.json is rebuilt from the COLMAP cameras.")
 parser.add_argument("--save_json_path", type=str, help="Path to save aligned cameras.json file.")
 parser.add_argument("--skip_images_cameras_bin", default=False, action="store_true", help="Skip creation of images.bin and cameras.bin")
 parser.add_argument("--skip_cameras_json", default=False, action="store_true", help="Skip creation of cameras.json")
@@ -979,13 +979,12 @@ if save_images_cameras_folder is None:
     save_images_cameras_folder = f'{dataset_base_folder}/sparse_aligned_world/0'
     os.makedirs(save_images_cameras_folder, exist_ok=True)
 
+# The cameras.json files are written next to the aligned ply
 if save_json_path is None:
-    json_path_to_align = str(Path(ply_path_to_align).parent)
-    save_json_path = f'{json_path_to_align}/cameras_aligned_to_world_axis.json'
+    save_json_path = f'{Path(ply_path_to_align).parent}/cameras_aligned_to_world_axis.json'
 
 if save_unity_json_path is None:
-    json_path_to_align = str(Path(ply_path_to_align).parent)
-    save_unity_json_path = f'{json_path_to_align}/cameras_aligned_to_world_axis_unity.json'
+    save_unity_json_path = f'{Path(ply_path_to_align).parent}/cameras_aligned_to_world_axis_unity.json'
 
 if skip_images_cameras_bin or skip_cameras_json:
     print("WARNING: Skipping creation of the following files:")
@@ -1071,9 +1070,10 @@ export_unity_gs_ply(data, xyz_new, nxyz_new, quat_new_gs, save_unity_ply_path)
 export_unity_cameras_json(images_info_world, cameras_info, save_unity_json_path)
 
 '''
-example call:
+example call (conda environment with the requirements of the scripts/ folder):
 
-conda activate 3DGS-VR
-
-python align_gs_and_cameras_with_world_axis.py --sparse_folder "C:\\Users\\User\\Desktop\\Gaussian Splatting\\datasets\\datasets_processed\\PAPER_eurographics_and_I3D\\fields\\train\\sparse_original\\0" --ply_path_to_align "C:\\Users\\User\\Desktop\\Gaussian Splatting\\gaussian-splatting-code\\gaussian-splatting-second-pass\\output\\paper_I3D\\fields_80-20-eval-NO_EXP-shell_from_70_to_200-2ndPass-NO_BG\\point_cloud_30000_no_bg.ply" --dataset_base_folder "C:\\Users\\User\\Desktop\\Gaussian Splatting\\datasets\\datasets_processed\\PAPER_eurographics_and_I3D\\fields\\train" --json_path_to_align "C:\\Users\\User\\Desktop\\Gaussian Splatting\\gaussian-splatting-code\\gaussian-splatting-second-pass\\output\\paper_I3D\\fields_80-20-eval-NO_EXP-shell_from_70_to_200-2ndPass-NO_BG\\cameras.json"
+python align_gs_and_cameras_with_world_axis.py ^
+    --sparse_folder "<dataset>\\train\\sparse\\0" ^
+    --dataset_base_folder "<dataset>\\train" ^
+    --ply_path_to_align "<model>\\point_cloud\\iteration_30000\\point_cloud.ply"
 '''

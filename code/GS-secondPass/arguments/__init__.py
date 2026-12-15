@@ -58,6 +58,7 @@ class ModelParams(ParamGroup):
         self.eval = False
         self.scene_center = ""
         self.background_radius = 0.0
+        self.first_pass_checkpoint = "" # gaussians_params_first_pass.pt written by the first pass
         super().__init__(parser, "Loading Parameters", sentinel)
 
     def extract(self, args):

@@ -1,769 +1,483 @@
-from argparse import ArgumentParser
+"""
+EnvMap-GS end-to-end pipeline: from a folder of images to the two Gaussian
+Splatting passes and the test-set metrics.
+
+Phases (each one can be skipped, see --help):
+  1. prepare    : (PNG conversion, rescaling), train/test split, COLMAP, metric depth
+                  maps (Video-Depth-Anything), Distance-from-Center maps
+  2. thresholds : choice of Ri (heuristic of the paper, a value given by hand, or a
+                  window where Ri is picked on the distance maps), masked background
+                  images, geodesic background point cloud, filtered foreground point cloud
+  3. gs         : first pass (background) and second pass (foreground)
+  4. eval       : registration of the test images, rendering, metrics
+
+Every step runs in the 'envmapgs' conda environment (envs/envmapgs.yml) through
+'conda run', so this script only needs a plain Python 3 to be launched. Each part
+can also run in its own environment, see the --conda_* options.
+
+The values computed in phase 2 (scene center, sphere radius, ...) are saved in
+'<dataset>/train/envmapgs_values_from_<Ri>_to_<Ro>.json', so that phases 3 and
+4 can be re-run later without passing them again.
+"""
+
+import codecs
+import json
 import os
-import logging
-import subprocess
 import shutil
+import subprocess
 import sys
+from argparse import SUPPRESS, ArgumentParser, RawDescriptionHelpFormatter
 
-parser = ArgumentParser("Run automatic pipeline scripts in sequence.")
+SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_DIR = os.path.dirname(SCRIPTS_DIR)
 
-parser.add_argument("--convert_in_png", default=False, action='store_true', help="Convert images to PNG format. False if already in PNG.")
-parser.add_argument("--scale_imgs", default=False, action='store_true', help="Scale images to 1600px . False if already scaled.")
-parser.add_argument("--dataset_base_folder", type=str, required=True, help="Path to base dataset folder")
-parser.add_argument("--scripts_folder", required=True, type=str, help="Path to folder containing pipeline scripts")
-parser.add_argument("--conda_video_depth_anything", type=str, required=True, help="Name of the conda environment with video-depth-anything installed")
-parser.add_argument("--video_depth_anything_metric_folder", type=str, required=True, help="Path to the folder containing video-depth-anything metric script")
-parser.add_argument("--conda_3DGS_VR", type=str, required=True, help="Name of the conda environment with 3DGS-VR installed")
-parser.add_argument("--gs_first_pass_folder", type=str, required=True, help="Path to the folder containing the first pass of the Gaussian Splatting")
-parser.add_argument("--gs_second_pass_folder", type=str, required=True, help="Path to the folder containing the second pass of the Gaussian Splatting")
-parser.add_argument("--conda_gs", type=str, required=True, help="Name of the conda environment with Gaussian Splatting installed")
-parser.add_argument("--iterations", type=int, default=30000, help="Number of iterations for Gaussian Splatting.")
-parser.add_argument("--skip_gs", default=False, action='store_true', help="Skip Gaussian Splatting. Just prepare dataset.")
-parser.add_argument("--skip_prepare_dataset", default=False, action='store_true', help="Skip dataset preparation. Just run Gaussian Splatting.")
-parser.add_argument("--distance_threshold", type=float, help="Distance threshold for Gaussian Splatting.")
-parser.add_argument("--geodetic_points_filename", type=str, help="Path to the geodetic point cloud filename for 1st pass of GS. Used only if skip_prepare_dataset is True.")
-parser.add_argument("--center_of_scene", type=str, help="Center of the scene for 1st pass of GS. Used only if skip_prepare_dataset is True.")
-parser.add_argument("--sphere_radius", type=float, help="Radius of the sphere for 1st pass of GS. Used only if skip_prepare_dataset is True.")
-parser.add_argument("--sphere_radii", type=float, help="Radii of the sphere for 1st pass of GS. Used only if skip_prepare_dataset is True.")
-parser.add_argument("--scaled_inner_radius", type=float, help="Scaled inner radius for 1st pass of GS. Used only if skip_prepare_dataset is True.")
-parser.add_argument("--infinity_threshold", required=True, type=float, help="Infinity threshold for splatting points on sphere and filename of 1st pass of GS.")
-parser.add_argument("--skip_registration_in_train", default=False, action='store_true', help="Skip registration of test imgs in train after both GS passes.")
-parser.add_argument("--registration_folder", type=str, help="Path to the registration folder to use for rendering test images. Used only if skip_registration_in_train is True.")
-parser.add_argument("--skip_change_thresholds", default=False, action='store_true', help="Skip set depth thresholds and generating geodesic points.")
-parser.add_argument("--distance_folder", type=str, help="Path to the distance maps folder. Used only if skip_prepare_dataset is True.")
+# Lines printed by the helper scripts as '__KEY__:value'
+MARKERS = ("THRESHOLD", "GEOD_FILENAME", "SCENE_CENTER", "SPHERE_RADIUS", "SCALED_INNER_RADIUS", "INFINITY_THRESHOLD")
+# Values needed by the Gaussian Splatting passes
+GS_VALUES = ("GEOD_FILENAME", "SCENE_CENTER", "SPHERE_RADIUS", "SCALED_INNER_RADIUS")
+# Input images accepted in 'all_imgs' (same list as convert_imgs_to_png.py)
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tiff", ".tif", ".webp"}
 
-args = parser.parse_args()
 
-scripts_folder = args.scripts_folder
-convert_in_png = args.convert_in_png
-dataset_base_folder = args.dataset_base_folder
-scale_imgs = args.scale_imgs
-conda_video_depth_anything = args.conda_video_depth_anything
-video_depth_anything_metric_folder = args.video_depth_anything_metric_folder
-conda_3DGS_VR = args.conda_3DGS_VR
-gs_first_pass_folder = args.gs_first_pass_folder
-gs_second_pass_folder = args.gs_second_pass_folder
-conda_gs = args.conda_gs
-iterations = args.iterations
-skip_gs = args.skip_gs
-skip_prepare_dataset = args.skip_prepare_dataset
-threshold_value_args = args.distance_threshold
-geodetic_points_filename_args = args.geodetic_points_filename
-center_of_scene_args = args.center_of_scene
-sphere_radius_args = args.sphere_radius
-sphere_radii_args = args.sphere_radii
-scaled_inner_radius_args = args.scaled_inner_radius
-infinity_threshold = args.infinity_threshold
-skip_registration_in_train = args.skip_registration_in_train
-registration_folder_args = args.registration_folder
-skip_change_thresholds = args.skip_change_thresholds
-distance_folder_args = args.distance_folder
+class PipelineError(Exception):
+    pass
 
-# ------------
 
-if not skip_prepare_dataset:
-    try:
-        os.chdir(scripts_folder)
-        print(f"Changed directory to {scripts_folder}")
-    except OSError as e:
-        logging.error(f"Failed to change directory to {scripts_folder}: {e}. Exiting.")
-        exit(1)
+# ----------------------------------------------------------------------------- helpers
 
-    # ------------
+def log_step(title):
+    print(f"\n{'=' * 80}\n{title}\n{'=' * 80}", flush=True)
 
-    input_imgs_base_folder = os.path.join(dataset_base_folder, "all_imgs")
-    png_images_folder = os.path.join(dataset_base_folder, "all_imgs_png") #keep here to be compatible with different modalities (eg if not converting to png)
 
-    if convert_in_png:
-        jpg_images_folder = input_imgs_base_folder
-        
-        os.makedirs(png_images_folder, exist_ok=True)
+def conda_executable():
+    conda = os.environ.get("CONDA_EXE") or shutil.which("conda")
+    if conda is None:
+        raise PipelineError("'conda' not found. Run this script from a shell where conda is initialized.")
+    return conda
 
-        convert_in_png_command = f'python .\\convert_imgs_from_jpg_to_png.py \
-                                --input_folder "{jpg_images_folder}" \
-                                --output_folder "{png_images_folder}"'
 
-        exit_code = os.system(convert_in_png_command)
-        if exit_code != 0:
-            logging.error(f"Image conversion failed with code {exit_code}. Exiting.")
-            exit(exit_code)
-        
-    input_imgs_base_folder = png_images_folder
+def run(env, script, args, cwd=None):
+    """Run 'python <script> <args>' in a conda environment, streaming its output.
 
-    #-----------
+    Returns the '__KEY__:value' markers printed by the script, as a dict.
+    """
+    cmd = [conda_executable(), "run", "--no-capture-output", "-n", env, "python", "-u", script, *[str(a) for a in args]]
+    print("$ " + subprocess.list2cmdline(cmd), flush=True)
 
-    scaled_images_folder = os.path.join(dataset_base_folder, "all_imgs_scaled_6k") #keep here to be compatible with different modalities (eg if not scaling)
+    child_env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    markers = {}
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    pending = ""  # text after the last newline, kept to parse the markers line by line
 
-    if scale_imgs:    
-        os.makedirs(scaled_images_folder, exist_ok=True)
+    with subprocess.Popen(cmd, cwd=cwd, env=child_env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+        # Read whatever is available instead of whole lines, so that progress bars
+        # (which redraw with '\r') are shown while they advance.
+        while chunk := proc.stdout.read1(4096):
+            text = decoder.decode(chunk)
+            sys.stdout.write(text)
+            sys.stdout.flush()
 
-        scale_imgs_command = f'python .\\scale_imgs_to_1600.py \
-                                --input_folder "{input_imgs_base_folder}" \
-                                --output_folder "{scaled_images_folder}"'
+            *lines, pending = (pending + text).split("\n")
+            for line in lines:
+                if line.startswith("__") and ":" in line:
+                    key, value = line.split(":", 1)
+                    if key.strip("_") in MARKERS:
+                        markers[key.strip("_")] = value.strip()
 
-        exit_code = os.system(scale_imgs_command)
-        if exit_code != 0:
-            logging.error(f"Image scaling failed with code {exit_code}. Exiting.")
-            exit(exit_code)
+    if proc.returncode != 0:
+        raise PipelineError(f"'{os.path.basename(script)}' failed with exit code {proc.returncode}.")
+    return markers
 
-    input_imgs_base_folder = scaled_images_folder
 
-    #-----------
-
-    divide_dataset_command = f'python .\\divide_dataset_20-80_random.py \
-                                --input_folder "{input_imgs_base_folder}"'
-
-    exit_code = os.system(divide_dataset_command)
-    if exit_code != 0:
-        logging.error(f"Dataset division failed with code {exit_code}. Exiting.")
-        exit(exit_code)
-
-    dataset_base_folder_train = os.path.join(dataset_base_folder, "train")
-
-    #-----------
-
-    convert_colmap_command = f'python .\\convertDeborah.py \
-                                -s "{dataset_base_folder_train}" \
-                                --resize'
-
-    exit_code = os.system(convert_colmap_command)
-    if exit_code != 0:
-        logging.error(f"Colmap failed with code {exit_code}. Exiting.")
-        exit(exit_code)
-
-    input_imgs_base_folder = os.path.join(dataset_base_folder_train, "images")
-
-    #----------
-
-    try:
-        os.chdir(video_depth_anything_metric_folder)
-        print(f"Changed directory to {video_depth_anything_metric_folder}")
-    except OSError as e:
-        logging.error(f"Failed to change directory to {video_depth_anything_metric_folder}: {e}. Exiting.")
-        exit(1)
-
-    #----------
-
-    video_DA_output_folder = os.path.join(dataset_base_folder_train, "video-depth-anything-metric", "original_from_img_seq")
-
-    video_DA_metric_command = f'conda run -n {conda_video_depth_anything} \
-                                python .\\run_on_img_sequence.py \
-                                --input_images_dir "{input_imgs_base_folder}" \
-                                --output_dir "{video_DA_output_folder}" \
-                                --save_npz --max_res -1 --save_npz_fps -1'
-
-    exit_code = os.system(video_DA_metric_command)
-    if exit_code != 0:
-        logging.error(f"Video Depth Anything metric failed with code {exit_code}. Exiting.")
-        exit(exit_code)
-
-    #----------
-
-    try:
-        os.chdir(scripts_folder)
-        print(f"Changed directory to {scripts_folder}")
-    except OSError as e:
-        logging.error(f"Failed to change directory to {scripts_folder}: {e}. Exiting.")
-        exit(1)
-
-    #----------
-
-
-    video_DA_folder = os.path.join(video_DA_output_folder, "images_depths_npz") 
-
-    sparse_folder = os.path.join(dataset_base_folder_train, "sparse", "0")
-    camera_bin_path = os.path.join(sparse_folder, "cameras.bin")
-    images_bin_path = os.path.join(sparse_folder, "images.bin")
-    distance_folder = os.path.join(video_DA_output_folder, "fromSceneCenter", "distances")
-
-    distance_command = f'conda run -n {conda_3DGS_VR} \
-                        python .\\camera_depth_to_scene_center_distance.py \
-                        --cameras_bin_path "{camera_bin_path}" \
-                        --images_bin_path "{images_bin_path}" \
-                        --images_folder "{input_imgs_base_folder}" \
-                        --depth_maps_folder "{video_DA_folder}" \
-                        --save_folder "{distance_folder}" \
-                        --silent'
-
-    exit_code = os.system(distance_command)
-    if exit_code != 0:
-        logging.error(f"Convert to distance from center failed with code {exit_code}. Exiting.")
-        exit(exit_code)
-
-    #----------
-
-if not skip_change_thresholds:
-
-    if skip_prepare_dataset:            
-        dataset_base_folder_train = os.path.join(dataset_base_folder, "train")
-        dataset_base_folder = os.path.dirname(dataset_base_folder_train)
-        input_imgs_base_folder = os.path.join(dataset_base_folder_train, "images")
-        sparse_folder = os.path.join(dataset_base_folder_train, "sparse", "0")
-        images_bin_path = os.path.join(sparse_folder, "images.bin")
-        video_DA_output_folder = os.path.join(dataset_base_folder_train, "video-depth-anything-metric", "original_from_img_seq")
-        distance_folder = os.path.join(video_DA_output_folder, "fromSceneCenter", "distances")
-    
-    distances_threshold_folder = os.path.join(video_DA_output_folder, "fromSceneCenter", "distances_threshold")
-    threshold_script_path = os.path.abspath(".\\limit_depth_maps_to_threshold.py")
-
-    if threshold_value_args is None:        
-        cmd = [
-            "conda", "run", "--no-capture-output", "-n", conda_3DGS_VR,
-            "python", threshold_script_path,
-            "--distance_maps_folder", distance_folder,
-            "--images_folder", input_imgs_base_folder,
-            "--save_folder", distances_threshold_folder
-        ]
-    else:
-        cmd = [
-            "conda", "run", "--no-capture-output", "-n", conda_3DGS_VR,
-            "python", threshold_script_path,
-            "--distance_maps_folder", distance_folder,
-            "--images_folder", input_imgs_base_folder,
-            "--threshold", str(threshold_value_args),
-            "--save_folder", distances_threshold_folder
-        ]
-
-    # catch stdout to get the threshold value
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        stdin=sys.stdin, 
-        text=True,
-        shell=True
-    )
-
-    threshold_value = None
-
-    # read line by line
-    for line in proc.stdout:
-        print(line, end="")  # continue to print output
-        if line.startswith("__THRESHOLD__:"):
-            threshold_value = float(line.split(":")[1])
-
-    exit_code = proc.wait()
-
-    if exit_code != 0:
-        logging.error(f"Thresholding background-foreground failed with code {exit_code}. Exiting.")
-        sys.exit(exit_code)
-
-    if threshold_value is None:
-        logging.error(f"Threshold not captured. Failed with code {exit_code}. Exiting.")
-        sys.exit(exit_code)
-    else:
-        print(f"Using threshold value: {threshold_value}")
-
-    #----------
-
-    images_bg_folder = distances_threshold_folder + "_" + str(threshold_value)
-
-    # EXECUTE RANDOM INITIALIZATION
-    #depth initialization is commented out because yields worse results + here is confusing
-
-    '''
-    # ---------------- DEPTH
-    geodesic_script_path = os.path.abspath(".\\generate_geodesic_points_faster_depth.py")
-
-    cmd = [
-        "conda", "run", "-n", conda_3DGS_VR,
-        "python", geodesic_script_path,
-        "--sparse_folder", sparse_folder,
-        "--images_folder", input_imgs_base_folder,
-        "--images_bg_folder", images_bg_folder,
-        "--dataset_base_folder", dataset_base_folder_train,
-        "--dataset_distances_folder", distance_folder,
-        "--object_threshold", threshold_value
-    ]
-
-    # catch stdout to get the threshold value
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        stdin=sys.stdin, 
-        text=True,
-        shell=True
-    )
-
-    geodetic_filename = None
-    center_of_scene = None
-    sphere_radius = None
-
-    # read line by line
-    for line in proc.stdout:
-        print(line, end="")  # continue to print output
-        if line.startswith("__GEOD_FILENAME__:"):
-            geodetic_filename = line.split(":")[1].strip()
-        if line.startswith("__SCENE_CENTER__:"):
-            center_of_scene = line.split(":")[1].strip()
-        if line.startswith("__SPHERE_RADIUS__:"):
-            sphere_radius = line.split(":")[1].strip()
-        if line.startswith("__SPHERE_RADII__:"):
-            sphere_radii = line.split(":")[1].strip()
-        if line.startswith("__SCALED_INNER_RADIUS__:"):
-            scaled_inner_radius = line.split(":")[1].strip()
-
-    exit_code = proc.wait()
-
-    if exit_code != 0:
-        logging.error(f"Generate geodesic points failed with code {exit_code}. Exiting.")
-        sys.exit(exit_code)
-
-    if geodetic_filename is None:
-        logging.error(f"Geodetic filename not captured. Failed with code {exit_code}. Exiting.")
-        sys.exit(exit_code)
-    else:
-        print(f"Using geodetic filename: {geodetic_filename}")
-
-    if center_of_scene is None:
-        logging.error(f"Scene center not captured. Failed with code {exit_code}. Exiting.")
-        sys.exit(exit_code) 
-    else:
-        print(f"Using scene center: {center_of_scene}")  
-
-    if sphere_radius is None:
-        logging.error(f"Sphere radius not captured. Failed with code {exit_code}. Exiting.")
-        sys.exit(exit_code)
-    else:
-        print(f"Using sphere radius: {sphere_radius}")
-    
-    #if sphere_radii is None:
-    #    logging.error(f"Sphere radii not captured. Failed with code {exit_code}. Exiting.")
-    #    sys.exit(exit_code)
-    #else:
-    #    print(f"Using sphere radii: {sphere_radii}")
-    
-    if scaled_inner_radius is None:
-        logging.error(f"Scaled inner radius not captured. Failed with code {exit_code}. Exiting.")
-        sys.exit(exit_code) 
-    else:
-        print(f"Using scaled inner radius: {scaled_inner_radius}")
-    '''
-
-    # ---------------- RANDOM
-    geodesic_script_path = os.path.abspath(".\\generate_geodesic_points_faster_on_shell.py")
-
-    cmd = [
-        "conda", "run", "-n", conda_3DGS_VR,
-        "python", geodesic_script_path,
-        "--sparse_folder", sparse_folder,
-        "--images_folder", input_imgs_base_folder,
-        "--images_bg_folder", images_bg_folder,
-        "--dataset_base_folder", dataset_base_folder_train,
-        "--dataset_distances_folder", distance_folder,
-        "--object_threshold", str(threshold_value),
-        "--infinity_threshold", str(infinity_threshold)
-    ]
-
-    # catch stdout to get the threshold value
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        stdin=sys.stdin, 
-        text=True,
-        shell=True        
-    )
-
-    geodetic_filename = None
-    center_of_scene = None
-    sphere_radius = None
-    infinity_threshold = None # the threshold representing, e.g., the sky. all points beyond this distance are considered at infinity and splatted on the sphere
-
-    # read line by line
-    for line in proc.stdout:
-        print(line, end="")  # continue to print output
-        if line.startswith("__GEOD_FILENAME__:"):
-            geodetic_filename = line.split(":")[1].strip()
-        if line.startswith("__SCENE_CENTER__:"):
-            center_of_scene = line.split(":")[1].strip()
-        if line.startswith("__SPHERE_RADIUS__:"):
-            sphere_radius = line.split(":")[1].strip()
-        if line.startswith("__SPHERE_RADII__:"):
-            sphere_radii = line.split(":")[1].strip()
-        if line.startswith("__SCALED_INNER_RADIUS__:"):
-            scaled_inner_radius = line.split(":")[1].strip()
-        if line.startswith("__INFINITY_THRESHOLD__:"):
-            infinity_threshold = line.split(":")[1].strip()
-
-    exit_code = proc.wait()
-
-    if exit_code != 0:
-        logging.error(f"Generate geodesic points failed with code {exit_code}. Exiting.")
-        sys.exit(exit_code)
-
-    if geodetic_filename is None:
-        logging.error(f"Geodetic filename not captured. Failed with code {exit_code}. Exiting.")
-        sys.exit(exit_code)
-    else:
-        print(f"Using geodetic filename: {geodetic_filename}")
-
-    if center_of_scene is None:
-        logging.error(f"Scene center not captured. Failed with code {exit_code}. Exiting.")
-        sys.exit(exit_code) 
-    else:
-        print(f"Using scene center: {center_of_scene}")  
-
-    if sphere_radius is None:
-        logging.error(f"Sphere radius not captured. Failed with code {exit_code}. Exiting.")
-        sys.exit(exit_code)
-    else:
-        print(f"Using sphere radius: {sphere_radius}")
-    
-    '''
-    if sphere_radii is None:
-        logging.error(f"Sphere radii not captured. Failed with code {exit_code}. Exiting.")
-        sys.exit(exit_code)
-    else:
-        print(f"Using sphere radii: {sphere_radii}")
-    '''
-
-    if scaled_inner_radius is None:
-        logging.error(f"Scaled inner radius not captured. Failed with code {exit_code}. Exiting.")
-        sys.exit(exit_code) 
-    else:
-        print(f"Using scaled inner radius: {scaled_inner_radius}")
-
-    if infinity_threshold is None:
-        logging.error(f"Infinity threshold not captured. Failed with code {exit_code}. Exiting.")
-        sys.exit(exit_code)
-
-    #----------
-
-    points3d_bin_path = os.path.join(sparse_folder, "points3D.bin")
-
-    keep_3Dpts_command = f'conda run -n {conda_3DGS_VR} \
-                            python .\\keep_only_3Dpoints_using_depth_threshold.py \
-                            --points3D_bin_path "{points3d_bin_path}" \
-                            --images_bin_path "{images_bin_path}" \
-                            --distances_dir "{distance_folder}" \
-                            --depth_threshold {threshold_value} \
-                            --dataset_root_dir "{dataset_base_folder_train}"'
-
-    exit_code = os.system(keep_3Dpts_command)
-    if exit_code != 0:
-        logging.error(f"Keep 3D points failed with code {exit_code}. Exiting.")
-        exit(exit_code)
-
-    #----------
-
-#--------------------------------------- BEGIN GAUSSIAN SPLATTING FIRST AND SECOND PASS ------------------------------------------------
-
-#--------------------------------------------------------
-# DI DEFAULT GS ESEGUE CON NUVOLA DI PUNTI RANDOM!!!! 
-# QUELLA DEPTH SI DEVE FARE A PARTE!!!
-#--------------------------------------------------------
-
-if not skip_gs:
-
-    #dai errore se sia skip_prepare_dataset e skip_change_thresholds sono True insieme
-    if (skip_prepare_dataset and skip_change_thresholds) and threshold_value_args is None:
-        logging.error("If skip_prepare_dataset is True, distance_threshold must be provided. Exiting.")
-        exit(1)
-    if (skip_prepare_dataset and skip_change_thresholds) and geodetic_points_filename_args is None:
-        logging.error("If skip_prepare_dataset is True, geodetic_points_filename must be provided. Exiting.")
-        exit(1)        
-    if (skip_prepare_dataset and skip_change_thresholds) and center_of_scene_args is None:
-        logging.error("If skip_prepare_dataset is True, center_of_scene must be provided. Exiting.")
-        exit(1)  
-    if (skip_prepare_dataset and skip_change_thresholds) and sphere_radius_args is None:
-        logging.error("If skip_prepare_dataset is True, sphere_radius_args must be provided. Exiting.")
-        exit(1)  
-    '''
-    if (skip_prepare_dataset and skip_change_thresholds) and sphere_radii_args is None:
-        logging.error("If skip_prepare_dataset is True, sphere_radii_args must be provided. Exiting.")
-        exit(1)  
-    '''
-    if (skip_prepare_dataset and skip_change_thresholds) and scaled_inner_radius_args is None:
-        logging.error("If skip_prepare_dataset is True, scaled_inner_radius must be provided. Exiting.")
-        exit(1)
-
-    if skip_prepare_dataset and skip_change_thresholds:        
-        
-        threshold_value = threshold_value_args
-        geodetic_filename = geodetic_points_filename_args        
-        center_of_scene = center_of_scene_args
-        sphere_radius = sphere_radius_args
-        #sphere_radii = sphere_radii_args
-        scaled_inner_radius = scaled_inner_radius_args
-        
-        print(f"Using provided distance threshold value: {threshold_value}")
-        print(f"Using provided geodetic points filename: {geodetic_filename}")
-        print(f"Using provided center of the scene: {center_of_scene}")
-        print(f"Using provided sphere radius: {sphere_radius}")
-        #print(f"Using provided sphere radii: {sphere_radii}")
-        print(f"Using provided scaled inner radius: {scaled_inner_radius}")
-        print(f"Using provided infinity threshold: {infinity_threshold}")
-
-    dataset_base_folder_train = os.path.join(dataset_base_folder, "train")
-    images_bg_folder = os.path.join(dataset_base_folder_train, "video-depth-anything-metric", "original_from_img_seq", "fromSceneCenter", "distances_threshold") + "_" + str(threshold_value)
-    sparse_folder = os.path.join(dataset_base_folder_train, "sparse", "0")
-    images_bin_path = os.path.join(sparse_folder, "images.bin")
-    camera_bin_path = os.path.join(sparse_folder, "cameras.bin")
-    input_imgs_base_folder = os.path.join(dataset_base_folder_train, "images")
-
-    #----------
-
-    try:
-        os.chdir(gs_first_pass_folder)
-        print(f"Changed directory to {gs_first_pass_folder}")
-    except OSError as e:
-        logging.error(f"Failed to change directory to {gs_first_pass_folder}: {e}. Exiting.")
-        exit(1)
-    
-    #----------
-    
-    #GS First Pass
-
-    # Create dataset in data folder
-    dataset_name = os.path.basename(os.path.normpath(dataset_base_folder))
-    dataset_name_first_pass = dataset_name + f"-eval-NO_EXP-shell_from_{threshold_value}_to_{infinity_threshold}-1stPass"
-
-    gs_first_pass_dataset_folder = os.path.join(gs_first_pass_folder, "data", "paper_I3D", dataset_name_first_pass)
-    os.makedirs(gs_first_pass_dataset_folder, exist_ok=True)
-
-    # Copy thresholded images inside 'images' folder
-    gs_first_pass_imgs_folder = os.path.join(gs_first_pass_dataset_folder, "images")
-    os.makedirs(gs_first_pass_imgs_folder, exist_ok=True)
-
-    for item in os.listdir(images_bg_folder):
-        s = os.path.join(images_bg_folder, item)
-        d = os.path.join(gs_first_pass_imgs_folder, item)
+def copy_folder_content(src, dst):
+    os.makedirs(dst, exist_ok=True)
+    for item in os.listdir(src):
+        s, d = os.path.join(src, item), os.path.join(dst, item)
         if os.path.isdir(s):
             shutil.copytree(s, d, dirs_exist_ok=True)
         else:
             shutil.copy2(s, d)
 
-    # Copy cameras.bin and images.bin inside 'sparse/0' folder
-    gs_first_pass_sparse_folder = os.path.join(gs_first_pass_dataset_folder, "sparse", "0")
-    os.makedirs(gs_first_pass_sparse_folder, exist_ok=True)
 
-    shutil.copy2(images_bin_path, os.path.join(gs_first_pass_sparse_folder, "images.bin"))
-    shutil.copy2(camera_bin_path, os.path.join(gs_first_pass_sparse_folder, "cameras.bin"))
+def require_folder(path, hint):
+    if not os.path.isdir(path):
+        raise PipelineError(f"Folder not found: '{path}'. {hint}")
 
-    # Copy geodetic points file inside 'sparse/0' folder and rename it to points3D.ply
-    geodetic_folder = os.path.join(dataset_base_folder_train, geodetic_filename)
-    shutil.copy2(geodetic_folder, os.path.join(gs_first_pass_sparse_folder, "points3D.ply"))
 
-    #----------
+# ----------------------------------------------------------------------------- paths
 
-    gs_first_pass_output_folder = os.path.join(gs_first_pass_folder, "output", "paper_I3D", dataset_name_first_pass)
+class Paths:
+    """All the folders used by the pipeline, derived from the command line arguments."""
 
-    # NO EXPOSURE COMPENSATION
-    gs_first_pass_cmd = f'conda run --no-capture-output -n {conda_gs} \
-                        python .\\train.py \
-                        -s "{gs_first_pass_dataset_folder}" \
-                        --iterations {iterations} \
-                        -m "{gs_first_pass_output_folder}" \
-                        --scene_center "{center_of_scene}" \
-                        --background_radius {sphere_radius} \
-                        --scaled_inner_radius {scaled_inner_radius}  -r 1'
-                        #--exposure_lr_init 0.001 \
-                        #--exposure_lr_final 0.0001 \
-                        #--exposure_lr_delay_steps 5000 \
-                        #--exposure_lr_delay_mult 0.001 \
-                        #--train_test_exp
-                        #--background_radii "{sphere_radii}" \
+    def __init__(self, args):
+        self.base = os.path.abspath(args.dataset_base_folder)
+        self.name = os.path.basename(os.path.normpath(self.base))
 
-    exit_code = os.system(gs_first_pass_cmd)
-    if exit_code != 0:
-        logging.error(f"Gaussian Splatting First Pass failed with code {exit_code}. Exiting.")
-        exit(exit_code)
+        self.all_imgs = os.path.join(self.base, "all_imgs")
+        self.all_imgs_png = os.path.join(self.base, "all_imgs_png")
+        self.all_imgs_scaled = os.path.join(self.base, "all_imgs_scaled")
+        self.test = os.path.join(self.base, "test")
 
-    #----------
+        self.train = os.path.join(self.base, "train")
+        self.train_images = os.path.join(self.train, "images")
+        self.sparse = os.path.join(self.train, "sparse", "0")
+        self.cameras_bin = os.path.join(self.sparse, "cameras.bin")
+        self.images_bin = os.path.join(self.sparse, "images.bin")
+        self.points3D_bin = os.path.join(self.sparse, "points3D.bin")
 
-    try:
-        os.chdir(gs_second_pass_folder)
-        print(f"Changed directory to {gs_second_pass_folder}")
-    except OSError as e:
-        logging.error(f"Failed to change directory to {gs_second_pass_folder}: {e}. Exiting.")
-        exit(1)
+        self.depth = os.path.join(self.train, "video-depth-anything-metric", "original_from_img_seq")
+        self.depth_npz = os.path.join(self.depth, "images_depths_npz")
+        self.distances = os.path.join(self.depth, "fromSceneCenter", "distances")
+        self.bg_images_prefix = os.path.join(self.depth, "fromSceneCenter", "distances_threshold")
+        self.dfc_histogram = os.path.join(self.train, "dfc_histogram_heuristic.png")
 
-    #----------
+        self.register_test = os.path.join(self.base, "register_test_in_train")
 
-    #GS Second Pass
+        self.gs_first_pass = os.path.abspath(args.gs_first_pass_folder)
+        self.gs_second_pass = os.path.abspath(args.gs_second_pass_folder)
+        self.video_depth_anything = os.path.abspath(args.video_depth_anything_metric_folder)
+        self.scripts = os.path.abspath(args.scripts_folder)
 
-    # Create dataset in data folder
-    dataset_name_second_pass = dataset_name + f"-eval-NO_EXP-shell_from_{threshold_value}_to_{infinity_threshold}-2ndPass"
+    def script(self, name):
+        return os.path.join(self.scripts, name)
 
-    gs_second_pass_dataset_folder = os.path.join(gs_second_pass_folder, "data", "paper_I3D", dataset_name_second_pass)
-    os.makedirs(gs_second_pass_dataset_folder, exist_ok=True)
+    # Folders that depend on the thresholds
+    def bg_images(self, ri):
+        return f"{self.bg_images_prefix}_{ri}"
 
-    # Copy whole images inside 'images' folder
-    gs_second_pass_imgs_folder = os.path.join(gs_second_pass_dataset_folder, "images")
-    os.makedirs(gs_second_pass_imgs_folder, exist_ok=True)
+    def fg_points(self, ri):
+        return os.path.join(self.train, f"points3d_in_threshold_{ri}.ply")
 
-    for item in os.listdir(input_imgs_base_folder):
-        s = os.path.join(input_imgs_base_folder, item)
-        d = os.path.join(gs_second_pass_imgs_folder, item)
-        if os.path.isdir(s):
-            shutil.copytree(s, d, dirs_exist_ok=True)
+    def values_file(self, ri, ro):
+        return os.path.join(self.train, f"envmapgs_values_from_{ri}_to_{ro}.json")
+
+    def geodesic_log(self, ri, ro):
+        return os.path.join(self.train, f"dataset_info_donut_random_from_{ri}_to_{ro}.txt")
+
+    def run_name(self, ri, ro, gs_pass):
+        return f"{self.name}-shell_from_{ri}_to_{ro}-{gs_pass}"
+
+    def gs_data(self, ri, ro, gs_pass):
+        root = self.gs_first_pass if gs_pass == "1stPass" else self.gs_second_pass
+        return os.path.join(root, "data", self.run_name(ri, ro, gs_pass))
+
+    def gs_output(self, ri, ro, gs_pass):
+        root = self.gs_first_pass if gs_pass == "1stPass" else self.gs_second_pass
+        return os.path.join(root, "output", self.run_name(ri, ro, gs_pass))
+
+
+# ----------------------------------------------------------------------------- phases
+
+def prepare_dataset(args, paths):
+    require_folder(paths.all_imgs, "Put the input images (or video frames) in an 'all_imgs' subfolder of --dataset_base_folder.")
+    images = paths.all_imgs
+    extensions = {os.path.splitext(f)[1].lower() for f in os.listdir(images)} & IMAGE_EXTENSIONS
+    if not extensions:
+        raise PipelineError(f"No images found in '{images}'.")
+
+    # The masked background images need an alpha channel, so every image must be PNG
+    if args.convert_in_png or extensions != {".png"}:
+        log_step("Converting the images to PNG (the masked background images need an alpha channel)")
+        run(args.conda_3DGS_VR, paths.script("convert_imgs_to_png.py"),
+            ["--input_folder", images, "--output_folder", paths.all_imgs_png])
+        images = paths.all_imgs_png
+
+    if args.scale_imgs:
+        log_step("Rescaling images to 1600 px on the longest side")
+        run(args.conda_3DGS_VR, paths.script("scale_imgs_to_1600.py"),
+            ["--input_folder", images, "--output_folder", paths.all_imgs_scaled])
+        images = paths.all_imgs_scaled
+
+    split_args = ["--input_folder", images]
+    if args.train_list:
+        log_step("Splitting the images in train and test with the split files")
+        split_args += ["--train_list", os.path.abspath(args.train_list), "--test_list", os.path.abspath(args.test_list)]
+    else:
+        log_step("Splitting the images in train (80%) and test (20%)")
+        if args.seed is not None:
+            split_args += ["--seed", args.seed]
+    run(args.conda_3DGS_VR, paths.script("split_train_test.py"), split_args)
+
+    log_step("Running COLMAP on the training images")
+    colmap_args = ["-s", paths.train]
+    if args.colmap_executable:
+        colmap_args += ["--colmap_executable", args.colmap_executable]
+    run(args.conda_3DGS_VR, paths.script("convertDeborah.py"), colmap_args)
+
+    log_step("Estimating metric depth maps (Video-Depth-Anything)")
+    # run_on_img_sequence.py loads './checkpoints/...', so it must run from its own folder
+    run(args.conda_video_depth_anything, os.path.join(paths.video_depth_anything, "run_on_img_sequence.py"),
+        ["--input_images_dir", paths.train_images, "--output_dir", paths.depth,
+         "--save_npz", "--max_res", -1, "--save_npz_fps", -1],
+        cwd=paths.video_depth_anything)
+
+    log_step("Computing the Distance-from-Center maps")
+    run(args.conda_3DGS_VR, paths.script("camera_depth_to_scene_center_distance.py"),
+        ["--cameras_bin_path", paths.cameras_bin, "--images_bin_path", paths.images_bin,
+         "--images_folder", paths.train_images, "--depth_maps_folder", paths.depth_npz,
+         "--save_folder", paths.distances, "--silent"])
+
+
+def choose_ri(args, paths):
+    """Ri given by hand, or chosen with choose_threshold.py ('auto' or 'interactive')."""
+    if args.distance_threshold not in ("auto", "interactive"):
+        return float(args.distance_threshold)
+
+    require_folder(paths.distances, "Run the 'prepare' phase first (do not pass --skip_prepare_dataset).")
+    if args.distance_threshold == "auto":
+        log_step("Choosing Ri with the heuristic of the paper (Sec. 3.1.2)")
+    else:
+        log_step("Choosing Ri in the window: click on the distance maps, then close the window")
+    markers = run(args.conda_3DGS_VR, paths.script("choose_threshold.py"),
+                  ["--mode", args.distance_threshold, "--sparse_folder", paths.sparse,
+                   "--distances_folder", paths.distances, "--images_folder", paths.train_images,
+                   "--plot_file", paths.dfc_histogram])
+    if "THRESHOLD" not in markers:
+        raise PipelineError("choose_threshold.py did not print the threshold.")
+    ri = float(markers["THRESHOLD"])
+    print(f"Ri = {ri:g} m. To use another value, or to resume this run later, pass --distance_threshold <Ri>.")
+    return ri
+
+
+def compute_thresholds(args, paths, ri, ro):
+    require_folder(paths.distances, "Run the 'prepare' phase first (do not pass --skip_prepare_dataset).")
+
+    log_step(f"Masking the foreground of the training images (Ri = {ri} m)")
+    run(args.conda_3DGS_VR, paths.script("create_masked_background_images.py"),
+        ["--distance_maps_folder", paths.distances, "--images_folder", paths.train_images,
+         "--save_folder", paths.bg_images_prefix, "--threshold", ri])
+
+    log_step(f"Generating the background point cloud on the spherical shell (Ri = {ri} m, Ro = {ro} m)")
+    values = run(args.conda_3DGS_VR, paths.script("generate_geodesic_points_faster_on_shell.py"),
+                 ["--sparse_folder", paths.sparse, "--images_folder", paths.train_images,
+                  "--images_bg_folder", paths.bg_images(ri), "--dataset_base_folder", paths.train,
+                  "--dataset_distances_folder", paths.distances,
+                  "--object_threshold", ri, "--infinity_threshold", ro])
+    missing = [k for k in GS_VALUES if k not in values]
+    if missing:
+        raise PipelineError(f"generate_geodesic_points_faster_on_shell.py did not print {missing}.")
+
+    log_step(f"Keeping only the COLMAP points closer than Ri = {ri} m (foreground)")
+    run(args.conda_3DGS_VR, paths.script("keep_only_3Dpoints_using_depth_threshold.py"),
+        ["--points3D_bin_path", paths.points3D_bin, "--images_bin_path", paths.images_bin,
+         "--distances_dir", paths.distances, "--depth_threshold", ri, "--dataset_root_dir", paths.train])
+
+    with open(paths.values_file(ri, ro), "w") as f:
+        json.dump({k: values[k] for k in GS_VALUES}, f, indent=2)
+    print(f"Saved the shell parameters to {paths.values_file(ri, ro)}")
+
+
+def load_values(args, paths, ri, ro):
+    """Shell parameters for the GS passes: command line > JSON file > log of the geodesic script."""
+    values = {}
+
+    log_file = paths.geodesic_log(ri, ro)
+    if os.path.isfile(log_file):
+        with open(log_file, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("__") and ":" in line:
+                    key, value = line.split(":", 1)
+                    values[key.strip("_")] = value.strip()
+
+    if os.path.isfile(paths.values_file(ri, ro)):
+        with open(paths.values_file(ri, ro)) as f:
+            values.update(json.load(f))
+
+    overrides = {"GEOD_FILENAME": args.geodetic_points_filename, "SCENE_CENTER": args.center_of_scene,
+                 "SPHERE_RADIUS": args.sphere_radius, "SCALED_INNER_RADIUS": args.scaled_inner_radius}
+    values.update({k: str(v) for k, v in overrides.items() if v is not None})
+
+    missing = [k for k in GS_VALUES if k not in values]
+    if missing:
+        raise PipelineError(
+            f"Cannot find the shell parameters {missing} for Ri = {ri}, Ro = {ro}: run the 'thresholds' "
+            "phase (do not pass --skip_change_thresholds) or pass them with --geodetic_points_filename, "
+            "--center_of_scene, --sphere_radius and --scaled_inner_radius.")
+    return values
+
+
+def train_first_pass(args, paths, ri, ro, values):
+    log_step("Gaussian Splatting - first pass (background)")
+    data = paths.gs_data(ri, ro, "1stPass")
+
+    copy_folder_content(paths.bg_images(ri), os.path.join(data, "images"))
+    sparse = os.path.join(data, "sparse", "0")
+    os.makedirs(sparse, exist_ok=True)
+    shutil.copy2(paths.images_bin, os.path.join(sparse, "images.bin"))
+    shutil.copy2(paths.cameras_bin, os.path.join(sparse, "cameras.bin"))
+    shutil.copy2(os.path.join(paths.train, values["GEOD_FILENAME"]), os.path.join(sparse, "points3D.ply"))
+
+    run(args.conda_gs, os.path.join(paths.gs_first_pass, "train.py"),
+        ["-s", data, "-m", paths.gs_output(ri, ro, "1stPass"), "--iterations", args.iterations,
+         "--scene_center", values["SCENE_CENTER"], "--background_radius", values["SPHERE_RADIUS"],
+         "--scaled_inner_radius", values["SCALED_INNER_RADIUS"], "-r", 1],
+        cwd=paths.gs_first_pass)
+
+
+def train_second_pass(args, paths, ri, ro, values):
+    log_step("Gaussian Splatting - second pass (foreground)")
+    data = paths.gs_data(ri, ro, "2ndPass")
+    checkpoint = os.path.join(paths.gs_output(ri, ro, "1stPass"), "gaussians_params_first_pass.pt")
+    if not os.path.isfile(checkpoint):
+        raise PipelineError(f"First pass checkpoint not found: '{checkpoint}'. Run the first pass first.")
+
+    copy_folder_content(paths.train_images, os.path.join(data, "images"))
+    sparse = os.path.join(data, "sparse", "0")
+    os.makedirs(sparse, exist_ok=True)
+    shutil.copy2(paths.images_bin, os.path.join(sparse, "images.bin"))
+    shutil.copy2(paths.cameras_bin, os.path.join(sparse, "cameras.bin"))
+    shutil.copy2(paths.fg_points(ri), os.path.join(sparse, "points3D.ply"))
+
+    # --background_radius is the scaled inner radius: foreground Gaussians that go beyond it are pruned
+    run(args.conda_gs_second_pass or args.conda_gs, os.path.join(paths.gs_second_pass, "train.py"),
+        ["-s", data, "-m", paths.gs_output(ri, ro, "2ndPass"), "--iterations", args.iterations,
+         "--scene_center", values["SCENE_CENTER"], "--background_radius", values["SCALED_INNER_RADIUS"],
+         "--first_pass_checkpoint", checkpoint, "-r", 1],
+        cwd=paths.gs_second_pass)
+
+
+def register_test_images(args, paths):
+    log_step("Registering the test images in the training COLMAP model")
+    require_folder(paths.test, "The test split is created by the 'prepare' phase.")
+
+    copy_folder_content(paths.test, os.path.join(paths.register_test, "input_test"))
+    copy_folder_content(os.path.join(paths.train, "distorted"), os.path.join(paths.register_test, "distorted"))
+
+    colmap_args = ["--existing_source_path", paths.register_test]
+    if args.colmap_executable:
+        colmap_args += ["--colmap_executable", args.colmap_executable]
+    run(args.conda_3DGS_VR, paths.script("register_new_images_colmap.py"), colmap_args)
+    return paths.register_test
+
+
+def evaluate(args, paths, ri, ro, registration_folder):
+    model = paths.gs_output(ri, ro, "2ndPass")
+    require_folder(model, "Train the two Gaussian Splatting passes first.")
+
+    log_step("Rendering the test images")
+    run(args.conda_gs, os.path.join(paths.gs_first_pass, "render.py"),
+        ["-m", model, "-s", registration_folder], cwd=paths.gs_first_pass)
+
+    log_step("Computing the metrics")
+    run(args.conda_gs, os.path.join(paths.gs_first_pass, "metricsDeborah.py"),
+        ["-m", model], cwd=paths.gs_first_pass)
+
+
+# ----------------------------------------------------------------------------- main
+
+def parse_args():
+    parser = ArgumentParser(description=__doc__, formatter_class=RawDescriptionHelpFormatter)
+
+    data = parser.add_argument_group("dataset")
+    data.add_argument("--dataset_base_folder", required=True, help="Scene folder; the input images must be in its 'all_imgs' subfolder.")
+    data.add_argument("--convert_in_png", action="store_true",
+                      help="Convert the input images to PNG. Done anyway when 'all_imgs' contains non-PNG images.")
+    data.add_argument("--scale_imgs", action="store_true", help="Rescale the input images to 1600 px on the longest side.")
+    data.add_argument("--seed", type=int, default=None, help="Random seed for the 80/20 train/test split.")
+    data.add_argument("--train_list", default=None, help="Text file with the names of the training images (one per line), instead of the random split.")
+    data.add_argument("--test_list", default=None, help="Text file with the names of the test images; required with --train_list.")
+    data.add_argument("--colmap_executable", default="", help="Path to COLMAP, if it is not in the PATH.")
+
+    shell = parser.add_argument_group("spherical shell")
+    shell.add_argument("--distance_threshold", default="auto",
+                       help="Foreground/background threshold Ri (paper, Sec. 3.1.2): a value in meters, 'auto' (default: "
+                            "heuristic of the paper) or 'interactive' (pick it by clicking on the distance maps).")
+    shell.add_argument("--infinity_threshold", type=float, default=200.0,
+                       help="Distance Ro, in meters, beyond which points are placed on the outer sphere (e.g. sky). Default: 200, as in the paper.")
+
+    gs = parser.add_argument_group("gaussian splatting")
+    gs.add_argument("--iterations", type=int, default=30000, help="Iterations of each Gaussian Splatting pass.")
+
+    envs = parser.add_argument_group("conda environments")
+    envs.add_argument("--conda_env", default="envmapgs", help="Environment used for every step, unless overridden below.")
+    envs.add_argument("--conda_3DGS_VR", default=None, help="Environment for the scripts in 'scripts/' (default: --conda_env).")
+    envs.add_argument("--conda_video_depth_anything", default=None, help="Environment for Video-Depth-Anything (default: --conda_env).")
+    envs.add_argument("--conda_gs", default=None, help="Environment for Gaussian Splatting: first pass, rendering, metrics (default: --conda_env).")
+    envs.add_argument("--conda_gs_second_pass", default=None, help="Environment for the second pass (default: --conda_gs).")
+
+    folders = parser.add_argument_group("code folders (defaults: this repository)")
+    folders.add_argument("--scripts_folder", default=SCRIPTS_DIR)
+    folders.add_argument("--video_depth_anything_metric_folder", default=os.path.join(REPO_DIR, "Video-Depth-Anything", "metric_depth"))
+    folders.add_argument("--gs_first_pass_folder", default=os.path.join(REPO_DIR, "code", "GS-firstPass"))
+    folders.add_argument("--gs_second_pass_folder", default=os.path.join(REPO_DIR, "code", "GS-secondPass"))
+
+    skip = parser.add_argument_group("resume a previous run")
+    skip.add_argument("--skip_prepare_dataset", action="store_true", help="Skip phase 1 (split, COLMAP, depth and distance maps).")
+    skip.add_argument("--skip_change_thresholds", action="store_true", help="Skip phase 2 (masked images and point clouds for this Ri/Ro).")
+    skip.add_argument("--skip_gs", action="store_true", help="Skip phase 3 (both Gaussian Splatting passes).")
+    skip.add_argument("--skip_registration_in_train", action="store_true", help="Do not register the test images again (use --registration_folder).")
+    skip.add_argument("--skip_eval", action="store_true", help="Skip phase 4 (registration, rendering and metrics).")
+    skip.add_argument("--registration_folder", default=None, help="Folder with the registered test images (default: <dataset>/register_test_in_train).")
+    skip.add_argument("--geodetic_points_filename", default=None, help="Override: geodesic point cloud file name, inside <dataset>/train.")
+    skip.add_argument("--center_of_scene", default=None, help="Override: scene center, e.g. \"[0.42 0.02 0.16]\".")
+    skip.add_argument("--sphere_radius", type=float, default=None, help="Override: outer sphere radius (COLMAP units).")
+    skip.add_argument("--scaled_inner_radius", type=float, default=None, help="Override: inner sphere radius (COLMAP units).")
+    # Old arguments, accepted but unused
+    skip.add_argument("--sphere_radii", help=SUPPRESS)
+    skip.add_argument("--distance_folder", help=SUPPRESS)
+
+    args = parser.parse_args()
+    for name in ("conda_3DGS_VR", "conda_video_depth_anything", "conda_gs"):
+        if getattr(args, name) is None:
+            setattr(args, name, args.conda_env)
+    if (args.train_list is None) != (args.test_list is None):
+        parser.error("--train_list and --test_list must be given together.")
+    if args.train_list and args.seed is not None:
+        parser.error("--seed only applies to the random split, not to --train_list/--test_list.")
+    for list_file in (args.train_list, args.test_list):
+        if list_file and not os.path.isfile(list_file):
+            parser.error(f"Split file not found: {list_file}")
+    if args.distance_threshold not in ("auto", "interactive"):
+        try:
+            if float(args.distance_threshold) <= 0:
+                raise ValueError
+        except ValueError:
+            parser.error("--distance_threshold must be a positive number of meters, 'auto' or 'interactive'.")
+    return args
+
+
+def main():
+    # The steps print progress bars and non-ASCII text: never crash on a console that cannot show them
+    sys.stdout.reconfigure(errors="replace")
+    args = parse_args()
+    paths = Paths(args)
+    if not args.skip_prepare_dataset:
+        prepare_dataset(args, paths)
+
+    # Same formatting as the helper scripts, which use str(float) in the file names
+    ri, ro = choose_ri(args, paths), float(args.infinity_threshold)
+
+    if args.skip_change_thresholds and args.skip_gs and args.skip_eval:  # only the 'prepare' phase was requested
+        log_step("Done")
+        print(f"Dataset ready. Run again with --skip_prepare_dataset to go on with Ri = {ri:g} m, "
+              "or pass --distance_threshold <Ri> to use another value.")
+        return
+
+    if not args.skip_change_thresholds:
+        compute_thresholds(args, paths, ri, ro)
+
+    if not args.skip_gs:
+        values = load_values(args, paths, ri, ro)
+        train_first_pass(args, paths, ri, ro, values)
+        train_second_pass(args, paths, ri, ro, values)
+
+    if not args.skip_eval:
+        if args.skip_registration_in_train:
+            registration_folder = os.path.abspath(args.registration_folder or paths.register_test)
+            require_folder(registration_folder, "Pass --registration_folder, or do not pass --skip_registration_in_train.")
         else:
-            shutil.copy2(s, d)
+            registration_folder = register_test_images(args, paths)
+        evaluate(args, paths, ri, ro, registration_folder)
 
-    # Copy cameras.bin and images.bin inside 'sparse/0' folder
-    gs_second_pass_sparse_folder = os.path.join(gs_second_pass_dataset_folder, "sparse", "0")
-    os.makedirs(gs_second_pass_sparse_folder, exist_ok=True)
+    log_step("Done")
+    print(f"First pass model : {paths.gs_output(ri, ro, '1stPass')}")
+    print(f"Second pass model: {paths.gs_output(ri, ro, '2ndPass')}")
 
-    shutil.copy2(images_bin_path, os.path.join(gs_second_pass_sparse_folder, "images.bin"))
-    shutil.copy2(camera_bin_path, os.path.join(gs_second_pass_sparse_folder, "cameras.bin"))
 
-    # Copy thresholded points file inside 'sparse/0' folder and rename it to points3D.ply
-    thresholded_points_filename = f"points3d_in_threshold_{threshold_value}.ply"
-    thresholded_points_folder = os.path.join(dataset_base_folder_train, thresholded_points_filename)
-    shutil.copy2(thresholded_points_folder, os.path.join(gs_second_pass_sparse_folder, "points3D.ply"))
-
-    # Copy checkpoint file in root directory of second pass
-    checkpoint_first_pass = os.path.join(gs_first_pass_output_folder, "gaussians_params_first_pass.pt")
-    shutil.copy2(checkpoint_first_pass, os.path.join(gs_second_pass_folder, "gaussians_params_first_pass.pt"))
-
-    #----------
-
-    gs_second_pass_output_folder = os.path.join(gs_second_pass_folder, "output", "paper_I3D", dataset_name_second_pass)
-
-    gs_second_pass_cmd = f'conda run --no-capture-output -n {conda_gs} \
-                        python .\\train.py \
-                        -s "{gs_second_pass_dataset_folder}" \
-                        --iterations {iterations} \
-                        -m "{gs_second_pass_output_folder}" \
-                        --scene_center "{center_of_scene}" \
-                        --background_radius {scaled_inner_radius}  -r 1' # here we set scaled_inner_radius as "bg radius" to remove all splats that try to go beyond it
-                        #--exposure_lr_init 0.001 \
-                        #--exposure_lr_final 0.0001 \
-                        #--exposure_lr_delay_steps 5000 \
-                        #--exposure_lr_delay_mult 0.001 \
-                        #--train_test_exp
-
-    exit_code = os.system(gs_second_pass_cmd)
-    if exit_code != 0:
-        logging.error(f"Gaussian Splatting Second Pass failed with code {exit_code}. Exiting.")
-        exit(exit_code)
-
-    # ---------
-   
-# BEGIN EVALUATION AND METRICS
-
-#----------
-
-if not skip_registration_in_train:
+if __name__ == "__main__":
     try:
-        os.chdir(scripts_folder)
-        print(f"Changed directory to {scripts_folder}")
-    except OSError as e:
-        logging.error(f"Failed to change directory to {scripts_folder}: {e}. Exiting.")
-        exit(1)
-
-    #----------
-
-    # Create folder
-    register_test_folder = os.path.join(dataset_base_folder, "register_test_in_train")
-    os.makedirs(register_test_folder, exist_ok=True)
-
-    # copy inside the test imgs
-    register_test_imgs_folder = os.path.join(register_test_folder, "input_test")
-    os.makedirs(register_test_imgs_folder, exist_ok=True)
-
-    test_imgs_folder = os.path.join(dataset_base_folder, "test")
-    for filename in os.listdir(test_imgs_folder):
-        src_file = os.path.join(test_imgs_folder, filename)
-        dst_file = os.path.join(register_test_imgs_folder, filename)
-        if os.path.isfile(src_file):
-            shutil.copy2(src_file, dst_file)
-
-    # copy inside the distorted folder
-    distorted_folder = os.path.join(dataset_base_folder_train, "distorted")
-    register_distorted_folder = os.path.join(register_test_folder, "distorted")
-    os.makedirs(register_distorted_folder, exist_ok=True)   
-
-    for root, dirs, files in os.walk(distorted_folder):
-        rel_path = os.path.relpath(root, distorted_folder)
-        target_root = os.path.join(register_distorted_folder, rel_path) if rel_path != '.' else register_distorted_folder
-        os.makedirs(target_root, exist_ok=True)
-        for file in files:
-            src_file = os.path.join(root, file)
-            dst_file = os.path.join(target_root, file)
-            shutil.copy2(src_file, dst_file)
-
-
-    # Register the test images into the existing colmap model
-    register_train_cmd = f'conda run --no-capture-output -n {conda_3DGS_VR} \
-                        python .\\register_new_images_colmap.py \
-                        --exhisting_source_path "{register_test_folder}"'
-    exit_code = os.system(register_train_cmd)
-    if exit_code != 0:
-        logging.error(f"Registering test images failed with code {exit_code}. Exiting.")
-        exit(exit_code)
-
-
-# Render test images
-
-# ----------
-
-if skip_registration_in_train and registration_folder_args is None:
-    logging.error("If skip_registration_in_train is True, registration_folder must be provided. Exiting.")
-    exit(1)
-
-if skip_registration_in_train:
-    register_test_folder = registration_folder_args    
-    print(f"Using provided registration folder to render: {register_test_folder}")
-
-#----------
-
-try:
-    os.chdir(gs_first_pass_folder)
-    print(f"Changed directory to {gs_first_pass_folder}")
-except OSError as e:
-    logging.error(f"Failed to change directory to {gs_first_pass_folder}: {e}. Exiting.")
-    exit(1)
-
-#----------
-
-render_test_cmd = f'conda run --no-capture-output -n {conda_gs} \
-                    python .\\render.py \
-                    -m "{gs_second_pass_output_folder}" \
-                    -s "{register_test_folder}"'
-exit_code = os.system(render_test_cmd)
-if exit_code != 0:
-    logging.error(f"Rendering test images failed with code {exit_code}. Exiting.")
-    exit(exit_code)
-
-# Run metrics
-
-metrics_cmd = f'conda run --no-capture-output -n {conda_gs} \
-                python .\\metricsDeborah.py \
-                -m "{gs_second_pass_output_folder}"'
-
-exit_code = os.system(metrics_cmd)
-if exit_code != 0:
-    logging.error(f"Running metrics script failed with code {exit_code}. Exiting.")
-    exit(exit_code)
-
-
-
-'''
-dataset_base_folder_train = os.path.join(dataset_base_folder, "train") #da togliere
-input_imgs_base_folder = os.path.join(dataset_base_folder_train, "images") #da togliere
-video_DA_output_folder = os.path.join(dataset_base_folder_train, "video-depth-anything-metric", "original_from_img_seq") #da togliere
-distance_folder = os.path.join(video_DA_output_folder, "fromSceneCenter", "distances") #da togliere
-distances_threshold_folder = os.path.join(video_DA_output_folder, "fromSceneCenter", "distances_threshold") #da togliere
-images_bin_path = os.path.join(dataset_base_folder_train, "sparse", "0", "images.bin") #da togliere
-threshold_value = 40.0 #da togliere
-sphere_radius = 63.6660 #da togliere
-center_of_scene = "[0.42776714 0.02187429 0.16586567]" #da togliere
-images_bg_folder = distances_threshold_folder + "_" + str(threshold_value) #da togliere
-camera_bin_path = os.path.join(dataset_base_folder_train, "sparse", "0", "cameras.bin") #da togliere
-geodetic_filename = "points3D_6subd_10radius_color.ply" #da togliere
-dataset_name = os.path.basename(os.path.normpath(dataset_base_folder)) #da togliere
-dataset_name_first_pass = dataset_name + f"_eval_th{threshold_value}_1stPass" #da togliere
-gs_first_pass_output_folder = os.path.join(gs_first_pass_folder, "output", dataset_name_first_pass) #da togliere
-
-
-dataset_base_folder = "C:\\Users\\User\\Desktop\\Gaussian Splatting\\3DGS-VR\\datasets\\caterpillar\\caterpillar"
-dataset_base_folder_train = os.path.join(dataset_base_folder, "train")
-conda_3DGS_VR = "3DGS-VR"
-conda_gs = "gaussian-splatting-5090"
-gs_second_pass_output_folder = "C:\\Users\\User\\Desktop\\Gaussian Splatting\\gaussian-splatting-code\\gaussian-splatting-second-pass\\output\\francis_eval_random_80-20-train_2ndPass_1600px_debug_postFabioLossKL5_ExpReg"
-gs_first_pass_folder = "C:\\Users\\User\\Desktop\\Gaussian Splatting\\gaussian-splatting-code\\gass-splat-first-pass-multiply"
-scripts_folder = "C:\\Users\\User\\Desktop\\Gaussian Splatting\\3DGS-VR\\10.02.25-gaussian_dome"
-'''
+        main()
+    except PipelineError as e:
+        print(f"\n[ERROR] {e}", file=sys.stderr)
+        sys.exit(1)

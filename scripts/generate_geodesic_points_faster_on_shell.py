@@ -548,7 +548,7 @@ parser.add_argument("--save_log_txt", type=str, default=None, help="Path to save
 parser.add_argument("--show_points", action="store_true", default=False, help="Show points in Open3D viewer.")
 #parser.add_argument("--shell_thickness_percent", type=float, default=0.3, help="Shell thickness percentage for generator.")
 parser.add_argument("--object_threshold", type=float, required=True, default=None, help="Object threshold used to separate background from foreground.")
-parser.add_argument("--infinity_threshold", type=float, required=False, help="Distance threshold to consider points at infinity (e.g. sky)")
+parser.add_argument("--infinity_threshold", type=float, required=True, help="Distance (m) beyond which points are considered at infinity (e.g. sky) and placed on the outer sphere.")
 
 args = parser.parse_args()
 
@@ -677,45 +677,9 @@ ico_points_pos, ico_faces = icosphere(subdivisions = subdivisions,
 print("num of icosphere points generated: ", ico_points_pos.size/3)
 print("radius of icosphere: ", sphere_radius)
 
-if infinity_threshold is None:
-    # Ottieni tutti i file delle immagini
-    all_image_files = []
-    for subdir, dirs, files in os.walk(images_folder):
-        for file in files:
-            all_image_files.append((subdir, file))
-
-    # Scegli 3 immagini random
-    random_samples = random.sample(all_image_files, min(3, len(all_image_files)))
-
-    for subdir, file in random_samples:
-        image_path = os.path.join(subdir, file)
-        image_filename_base = Path(file).stem
-
-        depth_filename = image_filename_base + "_distance.npz"
-        depth_path = os.path.join(dataset_distances_folder, depth_filename)
-
-        if not os.path.exists(depth_path):
-            print(f"Distance map not found for image {file}, skipping.")
-            continue
-
-        depth_map_file = np.load(depth_path)
-        depth_map = depth_map_file['distance']
-
-        plt.imshow(depth_map, cmap='viridis')
-        plt.title("Metric Distance Map")
-        plt.show()
-
-    #ask after showing the first 3 distance maps
-    # the threshold representing, e.g., the sky. all points beyond this distance are considered at infinity and splatted on the sphere
-    print("Enter the threshold value for the infinity: ", flush=True)
-
-    try:
-        infinity_threshold = float(input())
-    except Exception as e:
-        print(e, flush=True)
-else:    
-    print(f"Using provided infinity threshold: {infinity_threshold}")
-    print(f"__INFINITY_THRESHOLD__:{infinity_threshold}", flush=True)
+# the threshold representing, e.g., the sky. all points beyond this distance are considered at infinity and splatted on the sphere
+print(f"Using provided infinity threshold: {infinity_threshold}")
+print(f"__INFINITY_THRESHOLD__:{infinity_threshold}", flush=True)
 
 # ------------- project 3d point onto the image
 
@@ -807,8 +771,9 @@ object_indices_set = set(point_votes_object.keys())
 object_indices_set -= infinity_indices_set 
 
 # Converti in array numpy ordinati per un'indicizzazione coerente
-final_infinity_indices = np.array(sorted(list(infinity_indices_set)))
-final_object_indices = np.array(sorted(list(object_indices_set)))
+# (dtype=int so that empty arrays can still be used as indices)
+final_infinity_indices = np.array(sorted(infinity_indices_set), dtype=int)
+final_object_indices = np.array(sorted(object_indices_set), dtype=int)
 
 total_validated_points = len(final_infinity_indices) + len(final_object_indices)
 print(f"Punti totali candidati sull'icosfera: {len(ico_points_pos)}")
@@ -821,8 +786,15 @@ if total_validated_points == 0:
     final_colors = np.array([])
 else:
     # 2. Prepara gli array per i colori (solo per i punti validati)
-    infinity_colors = np.array([np.mean(np.array(point_votes_infinity[idx]), axis=0) for idx in final_infinity_indices]).astype(np.uint8)
-    object_colors = np.array([np.mean(np.array(point_votes_object[idx]), axis=0) for idx in final_object_indices]).astype(np.uint8)
+    def mean_rgb(votes, indices):
+        """Average color of the votes of each point, RGB only (alpha dropped); (0, 3) if there are no points."""
+        if len(indices) == 0:
+            return np.empty((0, 3), dtype=np.uint8)
+        colors = np.array([np.mean(np.array(votes[idx]), axis=0) for idx in indices]).astype(np.uint8)
+        return colors[:, :3]
+
+    infinity_colors = mean_rgb(point_votes_infinity, final_infinity_indices)
+    object_colors = mean_rgb(point_votes_object, final_object_indices)
 
     # 3. Posiziona i punti del cielo (già filtrati) ESATTAMENTE sulla sfera
     infinity_points = ico_points_pos[final_infinity_indices]
@@ -852,9 +824,6 @@ else:
     # 5. Combina i due set di punti e colori (che ora sono già filtrati)
     final_points = np.concatenate((infinity_points, object_points_shifted), axis=0)
     
-    # Pulisci il canale alpha se presente
-    if infinity_colors.shape and infinity_colors.shape[1] == 4: infinity_colors = infinity_colors[:,:3]
-    if object_colors.shape and object_colors.shape[1] == 4: object_colors = object_colors[:,:3]
     final_colors = np.concatenate((infinity_colors, object_colors), axis=0)
 
 # Salva il file .ply finale

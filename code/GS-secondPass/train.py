@@ -63,7 +63,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
 
     first_iter = 0
     tb_writer = prepare_output_and_logger(dataset)
-    gaussians = GaussianModel(dataset.sh_degree, opt.optimizer_type)
+    gaussians = GaussianModel(dataset.sh_degree, opt.optimizer_type, first_pass_checkpoint=dataset.first_pass_checkpoint)
     scene = Scene(dataset, gaussians)
     gaussians.training_setup(opt)
     if checkpoint:

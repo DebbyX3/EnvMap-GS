@@ -38,7 +38,9 @@ def create_look_at_view_matrix(camera_center, target, up):
 # ==========================================
 # 2. TRUE SLIT-SCAN RENDERING
 # ==========================================
-def create_true_slitscan_safe(model_path, source_path, iteration, resolution=2048, scene_center_coords=None):
+def create_true_slitscan_safe(model_path, source_path, iteration, resolution=2048, scene_center_coords=None,
+                              fov_y=120.0, sh_degree=0, output_path=None):
+    FOV_Y, SH_DEGREE = fov_y, sh_degree
     parser = ArgumentParser(description="Config setup.")
     model_params_container = ModelParams(parser)
     
@@ -126,7 +128,8 @@ def create_true_slitscan_safe(model_path, source_path, iteration, resolution=204
     final_map = torch.zeros((3, out_height, out_width), dtype=torch.float32)
 
     # Cartella output
-    output_path = os.path.join(dataset.model_path, "output_cylindrical/v5.1")
+    if output_path is None:
+        output_path = os.path.join(dataset.model_path, "output_cylindrical")
     os.makedirs(output_path, exist_ok=True)
     temp_file = os.path.join(output_path, "true_slitscan_progress.png")
 
@@ -193,15 +196,20 @@ def create_true_slitscan_safe(model_path, source_path, iteration, resolution=204
     print(f"\nFinal Slit-Scan Map saved to: {output_file}")
 
 if __name__ == "__main__":
-    MODEL_PATH = "C:\\Users\\User\\Desktop\\Gaussian Splatting\\gaussian-splatting-code\\gass-splat-first-pass-multiply\\output\\paper_I3D\\fields_80-20-eval-NO_EXP-shell_from_70_to_200-1stPass" 
-    SOURCE_PATH = "C:\\Users\\User\\Desktop\\Gaussian Splatting\\gaussian-splatting-code\\gass-splat-first-pass-multiply\\data\\paper_I3D\\fields-eval-NO_EXP-shell_from_80.0_to_200.0-1stPass"
-    ITERATION = 30000 
-    FOV_Y = 120
-    SH_DEGREE = 0 # 3 default
-    try:
-        # Se 2048 è troppo lungo per i test, prova resolution=512 per un check rapido
-        create_true_slitscan_safe(MODEL_PATH, SOURCE_PATH, ITERATION, resolution=4096)
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        print(f"\nERRORE: {e}")
+    parser = ArgumentParser(description="Bake the background Gaussians into a cylindrical environment map "
+                                        "with slit-scan rendering (paper, Sec. 3.4.1). Convert it to "
+                                        "equirectangular with convert_cylindrical_to_equirect.py.")
+    parser.add_argument("-m", "--model_path", required=True, help="First pass output folder (contains point_cloud/).")
+    parser.add_argument("-s", "--source_path", required=True, help="First pass dataset folder (contains sparse/0).")
+    parser.add_argument("--iteration", type=int, default=30000, help="Iteration of the model to load.")
+    parser.add_argument("--resolution", type=int, default=4096, help="Map height; the width is twice this value (default 8192x4096).")
+    parser.add_argument("--fov_y", type=float, default=120.0, help="Vertical field of view in degrees. Pass the same value to convert_cylindrical_to_equirect.py.")
+    parser.add_argument("--sh_degree", type=int, default=0, help="Spherical harmonics degree used for baking (0 = view independent colors).")
+    parser.add_argument("--scene_center", type=float, nargs=3, default=None, metavar=("X", "Y", "Z"),
+                        help="Camera position; default: average of the training camera centers.")
+    parser.add_argument("--output_path", default=None, help="Output folder (default: <model_path>/output_cylindrical).")
+    args = parser.parse_args()
+
+    create_true_slitscan_safe(args.model_path, args.source_path, args.iteration, resolution=args.resolution,
+                              scene_center_coords=args.scene_center, fov_y=args.fov_y,
+                              sh_degree=args.sh_degree, output_path=args.output_path)

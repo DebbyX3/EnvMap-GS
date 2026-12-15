@@ -1,51 +1,43 @@
-# from plyfile import PlyData, PlyElement
-# import numpy as np
+"""
+Remove the background Gaussians from a second pass PLY.
 
-# === PLACEHOLDER PATHS ===
-# Sostituisci questi con i tuoi file
-PLY_FILE_1 = 'C:\\Users\\User\\Desktop\\Gaussian Splatting\\gaussian-splatting-code\\gaussian-splatting-second-pass\\output\\paper_I3D\\fields_80-20-eval-NO_EXP-shell_from_70_to_200-2ndPass\\point_cloud\\iteration_30000\\point_cloud.ply'  # File PLY second pass
-PLY_FILE_2 = 'C:\\Users\\User\\Desktop\\Gaussian Splatting\\gaussian-splatting-code\\gass-splat-first-pass-multiply\\output\\paper_I3D\\fields_80-20-eval-NO_EXP-shell_from_70_to_200-1stPass\\point_cloud\\iteration_30000\\point_cloud.ply' # File PLY first pass
-PLY_FILE_OUT = 'C:\\Users\\User\\Desktop\\Gaussian Splatting\\gaussian-splatting-code\\gaussian-splatting-second-pass\\output\\paper_I3D\\fields_80-20-eval-NO_EXP-shell_from_70_to_200-2ndPass\\point_cloud_30000_no_bg.ply' # File PLY risultante
+The second pass model contains both the (frozen) background Gaussians of the
+first pass and the new foreground Gaussians. This script writes a PLY with only
+the foreground, by dropping every Gaussian that also appears, identical, in the
+first pass PLY. Useful to combine the foreground with a baked environment map.
+"""
 
-# === FUNZIONE PRINCIPALE ===
+import argparse
+
+import numpy as np
+from plyfile import PlyData, PlyElement
+
+
 def main():
-	from plyfile import PlyData, PlyElement
-	import numpy as np
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--second_pass_ply", required=True, help="point_cloud.ply of the second pass (foreground + background).")
+    parser.add_argument("--first_pass_ply", required=True, help="point_cloud.ply of the first pass (background).")
+    parser.add_argument("--output_ply", required=True, help="Output PLY with the foreground Gaussians only.")
+    args = parser.parse_args()
 
-	print(f"Loading first PLY file: {PLY_FILE_1}")
-	ply1 = PlyData.read(PLY_FILE_1)
-	print(f"Loading second PLY file: {PLY_FILE_2}")
-	ply2 = PlyData.read(PLY_FILE_2)
+    print(f"Loading second pass PLY: {args.second_pass_ply}")
+    ply_second = PlyData.read(args.second_pass_ply)
+    print(f"Loading first pass PLY: {args.first_pass_ply}")
+    ply_first = PlyData.read(args.first_pass_ply)
 
-	print("Extracting gaussians from both files...")
-	gauss1 = np.array(ply1.elements[0].data.tolist())
-	gauss2 = np.array(ply2.elements[0].data.tolist())
-	print(f"Number of gaussians in first file: {len(gauss1)}")
-	print(f"Number of gaussians in second file: {len(gauss2)}")
+    gauss_second = ply_second.elements[0].data
+    background = set(ply_first.elements[0].data.tolist())
+    print(f"Gaussians in the second pass: {len(gauss_second)}")
+    print(f"Gaussians in the first pass: {len(background)}")
 
+    keep = np.array([g not in background for g in gauss_second.tolist()], dtype=bool)
+    foreground = gauss_second[keep]
+    print(f"Foreground Gaussians kept: {len(foreground)}")
 
-	print("Converting gaussians to tuples for fast comparison...")
-	gauss1_tuples = [tuple(row) for row in gauss1]
-	gauss2_tuples = set(tuple(row) for row in gauss2)
-
-	print("Filtering gaussians using set difference...")
-	filtered_tuples = [g for g in gauss1_tuples if g not in gauss2_tuples]
-	print(f"Number of gaussians after filtering: {len(filtered_tuples)}")
+    print(f"Writing {args.output_ply}")
+    element = PlyElement.describe(foreground, ply_second.elements[0].name)
+    PlyData([element], text=False).write(args.output_ply)
 
 
-
-	# Convert back to numpy structured array (1D) with original field names
-	dtype = ply1.elements[0].data.dtype
-	names = dtype.names
-	if len(filtered_tuples) > 0:
-		gauss_out = np.array(filtered_tuples, dtype=dtype)
-	else:
-		gauss_out = np.empty(0, dtype=dtype)
-
-	print(f"Writing output PLY file (binary): {PLY_FILE_OUT}")
-	el = PlyElement.describe(gauss_out, ply1.elements[0].name)
-	PlyData([el], text=False).write(PLY_FILE_OUT)
-	print("Done.")
-
-if __name__ == '__main__':
-	main()
+if __name__ == "__main__":
+    main()

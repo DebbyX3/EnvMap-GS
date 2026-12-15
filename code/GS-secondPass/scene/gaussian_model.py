@@ -41,8 +41,17 @@ class GaussianModel:
         frozen_param = frozen_param.to(trainable_param.device)
         return torch.cat([trainable_param, frozen_param], dim=0)
 
-    def load_tensors_frozen(self, path="./gaussians_params_first_pass.pt"):
+    def load_tensors_frozen(self, path):
         '''Load previous parameters from file'''
+
+        if not path:
+            # Backward compatibility: older runs copied the checkpoint into the working directory
+            path = "./gaussians_params_first_pass.pt"
+            print(f"[WARNING] --first_pass_checkpoint not set, using {os.path.abspath(path)}")
+        if not os.path.isfile(path):
+            raise FileNotFoundError(
+                f"First pass checkpoint not found: '{os.path.abspath(path)}'. Pass --first_pass_checkpoint "
+                "<first pass output folder>/gaussians_params_first_pass.pt")
 
         '''
         state_params_dict dentro è così:
@@ -93,9 +102,10 @@ class GaussianModel:
         self.rotation_activation = torch.nn.functional.normalize
 
         # load tensors from file
-        self.load_tensors_frozen()
+        self.load_tensors_frozen(self.first_pass_checkpoint)
 
-    def __init__(self, sh_degree, optimizer_type="default"):
+    def __init__(self, sh_degree, optimizer_type="default", first_pass_checkpoint=""):
+        self.first_pass_checkpoint = first_pass_checkpoint
         self.active_sh_degree = 0
         self.optimizer_type = optimizer_type
         self.max_sh_degree = sh_degree  

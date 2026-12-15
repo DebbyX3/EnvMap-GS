@@ -1,0 +1,44 @@
+# Single conda environment for the whole EnvMap-GS pipeline: the scripts in scripts/,
+# Video-Depth-Anything and both Gaussian Splatting passes (training, rendering, metrics,
+# environment map baking).
+#
+# The Gaussian Splatting part follows the Windows + RTX 50xx + CUDA 12.8 guide in
+# https://github.com/graphdeco-inria/gaussian-splatting/issues/1215 (version of June 2026).
+# After creating the environment, compile the CUDA submodules: see docs/installation.md, step 4.
+#
+# Keep PyTorch at 2.8: with 2.9 and newer the submodules do not compile on Windows
+# (error C2872: 'std': ambiguous symbol).
+name: envmapgs
+channels:
+  - conda-forge
+dependencies:
+  - python=3.10
+  - pip
+  - cuda-toolkit=12.4   # CUDA runtime libraries; the submodules are compiled with the system nvcc 12.8
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cu128
+      # PyTorch (Gaussian Splatting, Video-Depth-Anything)
+      - torch==2.8.0+cu128
+      - torchvision==0.23.0+cu128
+      - torchaudio==2.8.0+cu128
+      # No xformers: it is optional for Video-Depth-Anything, and xformers 0.0.32 (the build for
+      # PyTorch 2.8) crashes on RTX 50xx GPUs (CUDA error in flash_fwd_launch_template.h).
+      # Common
+      - numpy==1.26.4
+      - scipy
+      - opencv-python==4.11.0.86
+      - pillow
+      - matplotlib
+      - plyfile
+      - tqdm
+      # Gaussian Splatting
+      - joblib
+      # Video-Depth-Anything
+      - einops
+      - easydict
+      - imageio
+      - imageio-ffmpeg
+      - decord   # only needed to read videos
+      # scripts/
+      - open3d==0.19.0
+      - pycolmap==3.11.1
