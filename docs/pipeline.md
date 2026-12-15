@@ -192,7 +192,7 @@ code/GS-secondPass/output/<run>-2ndPass/point_cloud/iteration_<N>/point_cloud.pl
 
 It contains both foreground and background Gaussians and opens in any standard 3DGS viewer. The metrics of the test set are in `results.json` and `per_view.json` in the same `<run>-2ndPass` folder.
 
-To bake the background into an environment map, see [Baking the environment map](environment_map.md).
+To bake the background into an environment map, see [Baking the environment map](environment_map.md). The results go to two new subfolders of the first pass output: `aligned_to_world_axis/` and `envmap/`.
 
 ## Resuming a run
 
@@ -231,6 +231,7 @@ Phase 2 saves the shell parameters in `train/envmapgs_values_from_<Ri>_to_<Ro>.j
 .
 ├── scripts/                                    # pre/post-processing
 │   ├── automatic_pipeline.py                   # runs the whole pipeline
+│   ├── bake_environment_map.py                 # environment map of a first pass model, in one command
 │   ├── convert_imgs_to_png.py                  # images -> PNG (done when the inputs are not PNG)
 │   ├── scale_imgs_to_1600.py                   # optional: longest side -> 1600 px
 │   ├── split_train_test.py                     # train/test split: random 80/20, or from two lists of file names
@@ -244,12 +245,11 @@ Phase 2 saves the shell parameters in `train/envmapgs_values_from_<Ri>_to_<Ro>.j
 │   ├── register_new_images_colmap.py           # registers the test images in the training COLMAP model
 │   ├── align_gs_and_cameras_with_world_axis.py # aligns a model and its cameras to the world axes (and exports for Unity)
 │   ├── remove_env_gs_from_2nd_pass.py          # keeps only the foreground Gaussians of a second pass model
-│   ├── 360-gs-scripts/render_spherical_ply.py  # 360° rendering, needs the external 360-GS code (see Extra utilities)
 │   └── utils/read_write_model.py               # COLMAP I/O
 ├── code/
-│   ├── GS-firstPass/                           # 3DGS fork for the background pass (+ rendering, metrics, env map baking)
+│   ├── GS-firstPass/                           # 3DGS fork for the background pass (+ rendering, metrics, env map scripts)
 │   ├── GS-secondPass/                          # 3DGS fork for the foreground pass
-│   └── submodules/                             # CUDA rasterizer, simple-knn, fused-ssim (shared by both passes)
+│   └── submodules/                             # CUDA rasterizer, simple-knn, fused-ssim (shared by both passes), optional 360° rasterizer
 ├── Video-Depth-Anything/                       # metric depth estimation (third-party, with run_on_img_sequence.py added)
 ├── docs/                                       # this documentation
 └── envs/envmapgs.yml                           # conda environment

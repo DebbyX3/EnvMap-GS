@@ -1,24 +1,33 @@
-import os
-import torch
-import math
-import argparse
-import numpy as np
-import torchvision
-from tqdm import tqdm
-from argparse import ArgumentParser
-from PIL import Image as PILImage
-import torch.nn.functional as F
-import gc 
+"""Bake the background Gaussians into a cylindrical environment map with slit-scan rendering (paper, Sec. 3.4.1).
 
-# --- IMPORT STANDARD GS ---
-from scene import Scene
+A camera at the scene center renders one column of the map per horizontal angle. Convert the result to
+equirectangular with convert_cylindrical_to_equirect.py.
+
+Example, from code/GS-firstPass, after aligning the model (see docs/environment_map.md):
+
+    python create_cylMap_v5.py -m <first pass output>
+
+writes <first pass output>/envmap/cylindrical_fov-120_sh-0.png.
+"""
+
+import os
+import gc
+import math
+import types
+import numpy as np
+import torch
+import torchvision
+from argparse import ArgumentParser
+from tqdm import tqdm
+from PIL import Image as PILImage
+
 from scene.cameras import Camera
 from gaussian_renderer import render
-from arguments import ModelParams, PipelineParams
-from scene.gaussian_model import GaussianModel
+from envmap_utils import add_input_arguments, background_color, load_gaussians, resolve_inputs, scene_center
+
 
 # ==========================================
-# 1. MATEMATICA DI VISTA
+# 1. VIEW MATRIX
 # ==========================================
 def create_look_at_view_matrix(camera_center, target, up):
     forward = target - camera_center
@@ -35,181 +44,109 @@ def create_look_at_view_matrix(camera_center, target, up):
     W2C = np.linalg.inv(C2W)
     return torch.tensor(W2C, dtype=torch.float32).cuda()
 
+
+def cylindrical_map_name(fov_y, sh_degree):
+    return f"cylindrical_fov-{fov_y:g}_sh-{sh_degree}.png"
+
+
 # ==========================================
 # 2. TRUE SLIT-SCAN RENDERING
 # ==========================================
-def create_true_slitscan_safe(model_path, source_path, iteration, resolution=2048, scene_center_coords=None,
-                              fov_y=120.0, sh_degree=0, output_path=None):
-    FOV_Y, SH_DEGREE = fov_y, sh_degree
-    parser = ArgumentParser(description="Config setup.")
-    model_params_container = ModelParams(parser)
-    
-    class Args:
-        def __init__(self, m_path, s_path):
-            self.model_path = m_path
-            self.source_path = s_path
-            self.depths = "" 
-            self.images = "images"
-            self.resolution = -1
-            self.white_background = False
-            self.data_device = "cuda"
-            self.eval = True
-            self.train_test_exp = False
-            self.sh_degree = 3 
-            self.convert_SHs_python = False
-            self.compute_cov3D_python = False
-            self.debug = False
-            self.antialiasing = False
+def create_true_slitscan_safe(gaussians, center_np, output_folder, resolution=4096, fov_y=120.0,
+                              white_background=False):
+    FOV_Y = fov_y
+    pipeline_args = types.SimpleNamespace(convert_SHs_python=False, compute_cov3D_python=False,
+                                          debug=False, antialiasing=False)
+    background = background_color(white_background)
 
-    args = Args(model_path, source_path)
-    dataset = model_params_container.extract(args)
-    gaussians = GaussianModel(dataset.sh_degree) 
-    
-    print(f"Loading scene from iteration {iteration}...")
-    scene = Scene(dataset, gaussians, load_iteration=iteration, shuffle=False)
+    # --- OUTPUT SIZE ---
+    out_width = resolution * 2
+    out_height = resolution
 
-    # --- CONVERSIONE SH DEGREE ---
-    if SH_DEGREE < dataset.sh_degree:
-        print(f"Converting SH degree from {dataset.sh_degree} to {SH_DEGREE}...")
-        num_coeffs = (SH_DEGREE + 1) ** 2
-        with torch.no_grad():
-            if SH_DEGREE == 0:
-                N = gaussians._features_rest.shape[0]
-                gaussians._features_rest = torch.nn.Parameter(torch.empty((N, 3, 0), device=gaussians._features_rest.device))
-                # Monkey patch: sostituisci la property get_features solo per questa istanza
-                import types
-                class PatchedGaussians(gaussians.__class__):
-                    @property
-                    def get_features(self):
-                        return self._features_dc
-                gaussians.__class__ = PatchedGaussians
-            else:
-                gaussians._features_rest = torch.nn.Parameter(gaussians._features_rest[:, :, :num_coeffs-1])
-            gaussians.active_sh_degree = SH_DEGREE
-    # --- FINE CONVERSIONE SH DEGREE ---
-
-    bg_color = [1, 1, 1] if dataset.white_background else [0, 0, 0]
-    background = torch.tensor(bg_color, dtype=torch.float32, device="cuda")
-    
-    if scene_center_coords:
-        scene_center = torch.tensor(scene_center_coords, dtype=torch.float32, device="cuda")
-    else:
-        scene_center = torch.zeros(3, device="cuda")
-        train_cams = scene.getTrainCameras()
-        if train_cams:
-            for cam in train_cams:
-                scene_center += cam.camera_center
-            scene_center /= len(train_cams)
-        print(f"Center detected: {scene_center.cpu().numpy()}")
-
-    # --- PARAMETRI OUTPUT ---
-    out_width = resolution * 2  # 4096 per res 2048
-    out_height = resolution     # 2048
-    
-    # Renderizziamo una striscia di 16 pixel per ogni colonna finale
-    # Questo garantisce che il rasterizzatore (che lavora a tiles di 16x16) sia stabile.
-    RENDER_WIDTH = 16 
+    # Each column is taken from the center of a 16 pixel wide strip:
+    # the rasterizer works on 16x16 tiles, so it is stable at this width.
+    RENDER_WIDTH = 16
     CENTER_COL = RENDER_WIDTH // 2
-    
-    # FoV Verticale (limite per cilindrica ~140-150 gradi)
-    fov_y_rad = math.radians(FOV_Y) 
-    
-    # Calcolo FoV Orizzontale coerente per la striscia da 16px
+
+    # Vertical field of view (a cylindrical projection is usable up to ~140-150 degrees)
+    fov_y_rad = math.radians(FOV_Y)
+
+    # Horizontal field of view of the 16 pixel strip
     strip_aspect = RENDER_WIDTH / out_height
     fov_x_rad = 2 * math.atan(strip_aspect * math.tan(fov_y_rad / 2.0))
-    
-    pipeline_args = PipelineParams(parser).extract(args)
-    
-    # UP VECTOR: Usiamo [0, 1, 0] visto che le debug image erano dritte
-    GLOBAL_UP = np.array([0, 1, 0], dtype=np.float32)
-    center_np = scene_center.cpu().numpy()
 
-    # Mappa finale su CPU (Cruciale!)
+    # UP VECTOR: [0, 1, 0], the vertical axis of the model aligned with the world axes
+    GLOBAL_UP = np.array([0, 1, 0], dtype=np.float32)
+
+    # Final map on the CPU, to save GPU memory
     final_map = torch.zeros((3, out_height, out_width), dtype=torch.float32)
 
-    # Cartella output
-    if output_path is None:
-        output_path = os.path.join(dataset.model_path, "output_cylindrical")
-    os.makedirs(output_path, exist_ok=True)
-    temp_file = os.path.join(output_path, "true_slitscan_progress.png")
+    print(f"Rendering {out_width} columns individually...")
 
-    print(f"Starting PIXEL-PERFECT True Slit-Scan...")
-    print(f"Rendering {out_width} columns individually.")
-
-    # Ciclo colonna per colonna
     for col_idx in tqdm(range(out_width), desc="Scanning Columns"):
-        
-        # Angolo esatto per questa singola colonna
+
+        # Horizontal angle of this column
         theta = (col_idx / out_width) * 2 * math.pi
-        theta += math.pi 
-        
+        theta += math.pi
+
         # Target
         x = math.sin(theta)
         z = math.cos(theta)
         target_vec = np.array([x, 0, z], dtype=np.float32)
-        
+
         # W2C
         w2c_gpu = create_look_at_view_matrix(center_np, center_np + target_vec, GLOBAL_UP)
         R_cpu = w2c_gpu[:3, :3].T.cpu().numpy()
         T_cpu = w2c_gpu[:3, 3].cpu().numpy()
-        
+
         dummy_pil = PILImage.new('RGB', (RENDER_WIDTH, out_height), (0, 0, 0))
 
         # Camera
         cam = Camera(
-            colmap_id=col_idx, R=R_cpu, T=T_cpu, FoVx=fov_x_rad, FoVy=fov_y_rad, 
-            image=dummy_pil, image_name=f"p_{col_idx}", uid=col_idx, 
+            colmap_id=col_idx, R=R_cpu, T=T_cpu, FoVx=fov_x_rad, FoVy=fov_y_rad,
+            image=dummy_pil, image_name=f"p_{col_idx}", uid=col_idx,
             data_device="cuda", resolution=(RENDER_WIDTH, out_height),
             depth_params=None, invdepthmap=None
         )
         cam.image_width = RENDER_WIDTH
         cam.image_height = out_height
 
-        # Rendering
         with torch.no_grad():
             render_result = render(cam, gaussians, pipeline_args, background)["render"]
-            
-            # Estraiamo SOLO il singolo pixel centrale (colonna di 1px)
-            # Spostiamo subito su CPU
-            single_column = render_result[:, :, CENTER_COL].cpu()
-            
-            # Inseriamo nella mappa finale
-            final_map[:, :, col_idx] = single_column
+            # Keep only the central column, and move it to the CPU right away
+            final_map[:, :, col_idx] = render_result[:, :, CENTER_COL].cpu()
 
-        # --- PULIZIA MEMORIA ---
+        # --- MEMORY CLEANUP ---
         del render_result
         del cam
         del w2c_gpu
-        
-        # Pulizia ogni 20 colonne
         if col_idx % 20 == 0:
             gc.collect()
             torch.cuda.empty_cache()
-            
-            # Salvataggio progressivo
-            #if col_idx % 200 == 0:
-            #    torchvision.utils.save_image(final_map, temp_file)
 
-    # Salvataggio Finale
-    output_file = os.path.join(output_path, f"env_map_slitscan_fov-{FOV_Y}_sh-{SH_DEGREE}.png")
+    output_file = os.path.join(output_folder, cylindrical_map_name(FOV_Y, gaussians.active_sh_degree))
     torchvision.utils.save_image(final_map, output_file)
-    print(f"\nFinal Slit-Scan Map saved to: {output_file}")
+    print(f"\nSaved: {output_file}")
+    return output_file
 
-if __name__ == "__main__":
+
+def main():
     parser = ArgumentParser(description="Bake the background Gaussians into a cylindrical environment map "
                                         "with slit-scan rendering (paper, Sec. 3.4.1). Convert it to "
                                         "equirectangular with convert_cylindrical_to_equirect.py.")
-    parser.add_argument("-m", "--model_path", required=True, help="First pass output folder (contains point_cloud/).")
-    parser.add_argument("-s", "--source_path", required=True, help="First pass dataset folder (contains sparse/0).")
-    parser.add_argument("--iteration", type=int, default=30000, help="Iteration of the model to load.")
+    add_input_arguments(parser)
     parser.add_argument("--resolution", type=int, default=4096, help="Map height; the width is twice this value (default 8192x4096).")
     parser.add_argument("--fov_y", type=float, default=120.0, help="Vertical field of view in degrees. Pass the same value to convert_cylindrical_to_equirect.py.")
     parser.add_argument("--sh_degree", type=int, default=0, help="Spherical harmonics degree used for baking (0 = view independent colors).")
-    parser.add_argument("--scene_center", type=float, nargs=3, default=None, metavar=("X", "Y", "Z"),
-                        help="Camera position; default: average of the training camera centers.")
-    parser.add_argument("--output_path", default=None, help="Output folder (default: <model_path>/output_cylindrical).")
+    parser.add_argument("--white_background", action="store_true", help="White instead of black background.")
     args = parser.parse_args()
 
-    create_true_slitscan_safe(args.model_path, args.source_path, args.iteration, resolution=args.resolution,
-                              scene_center_coords=args.scene_center, fov_y=args.fov_y,
-                              sh_degree=args.sh_degree, output_path=args.output_path)
+    ply, cameras_json, output_folder = resolve_inputs(args)
+    gaussians = load_gaussians(ply, args.sh_degree)
+    center = scene_center(cameras_json, args.scene_center)
+    create_true_slitscan_safe(gaussians, center, output_folder, resolution=args.resolution,
+                              fov_y=args.fov_y, white_background=args.white_background)
+
+
+if __name__ == "__main__":
+    main()

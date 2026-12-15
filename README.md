@@ -148,7 +148,7 @@ Distances are measured in meters from the center of the training cameras. `Ri` s
 | [Installation](docs/installation.md) | install step by step, with a check after each step |
 | [Running the pipeline](docs/pipeline.md) | prepare a scene, all the pipeline options, choose `Ri` and `Ro`, find the outputs, resume a run |
 | [Running the steps manually](docs/manual_steps.md) | run or debug a single step, with the exact commands of the pipeline |
-| [Baking the environment map](docs/environment_map.md) | turn the background into an equirectangular map; extra utilities (Unity export, foreground-only PLY) |
+| [Baking the environment map](docs/environment_map.md) | turn the background into an equirectangular map, in one command; 360° image, cubemap; extra utilities (Unity export, foreground-only PLY) |
 | [Troubleshooting](docs/troubleshooting.md) | fix the known errors |
 
 ## Datasets

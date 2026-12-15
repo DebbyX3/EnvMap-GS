@@ -8,6 +8,7 @@
 4. [Create the conda environment](#3-create-the-conda-environment)
 5. [Compile the Gaussian Splatting submodules](#4-compile-the-gaussian-splatting-submodules)
 6. [Download the Video-Depth-Anything metric weights](#5-download-the-video-depth-anything-metric-weights)
+7. [Optional: compile the 360° rasterizer](#6-optional-compile-the-360-rasterizer)
 
 All the commands below are for the *Anaconda Prompt* (a `cmd` prompt, not PowerShell). If something fails, see [Troubleshooting](troubleshooting.md).
 
@@ -138,6 +139,26 @@ Video-Depth-Anything/metric_depth/checkpoints/metric_video_depth_anything_vitl.p
 ```
 
 Note: `Video-Depth-Anything/get_weights.sh` downloads the *relative*-depth models, which are not the ones used here.
+
+## 6. Optional: compile the 360° rasterizer
+
+Only needed to render a full 360° image of a model with `render_spherical.py` (see [Baking the environment map](environment_map.md#360-rendering)). The pipeline and the environment map of the paper do not use it.
+
+In the same prompt as step 4 (environment active, `DISTUTILS_USE_SDK=1` set):
+
+```bat
+pip install code/submodules/diff-gaussian-rasterization-360 --no-build-isolation
+```
+
+Check:
+
+```bat
+python -c "import diff_gaussian_rasterization, diff_gaussian_rasterization_360; print('ok')"
+```
+
+**Expected:** `ok`.
+
+It is a modified copy of [360-diff-gaussian-rasterization](https://github.com/inuex35/360-diff-gaussian-rasterization), with its own package name, so it is installed next to the standard rasterizer without replacing it. The changes are listed in `code/submodules/diff-gaussian-rasterization-360/ENVMAPGS_CHANGES.md`.
 
 ---
 

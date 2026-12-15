@@ -92,14 +92,25 @@ def convert_cylindrical_to_equirectangular(image_path, output_path, src_fov_deg=
     torchvision.utils.save_image(output_tensor, output_path)
     print(f"Saved: {output_path}")
 
+
+def default_output_map(input_map):
+    """Next to the input map: cylindrical_fov-120_sh-0.png -> equirect_fov-120_sh-0.png."""
+    folder, name = os.path.split(input_map)
+    stem, ext = os.path.splitext(name)
+    stem = stem.replace("cylindrical", "equirect") if "cylindrical" in stem else stem + "_equirect"
+    return os.path.join(folder, stem + ".png")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Convert the cylindrical slit-scan map of create_cylMap_v5.py "
                                                  "into an equirectangular environment map (paper, Sec. 3.4.2). "
                                                  "The poles, outside the vertical field of view, are left black.")
     parser.add_argument("--input_map", required=True, help="Cylindrical map written by create_cylMap_v5.py.")
-    parser.add_argument("--output_map", required=True, help="Equirectangular map to write (.png).")
+    parser.add_argument("--output_map", default=None, help="Equirectangular map to write (.png); default: next to the "
+                        "input map, with 'cylindrical' replaced by 'equirect' in the name.")
     parser.add_argument("--fov_y", type=float, default=120.0, help="Vertical field of view (degrees) used in create_cylMap_v5.py.")
     parser.add_argument("--width", type=int, default=None, help="Output width (height = width / 2); default: input width.")
     args = parser.parse_args()
 
-    convert_cylindrical_to_equirectangular(args.input_map, args.output_map, args.fov_y, args.width)
+    convert_cylindrical_to_equirectangular(args.input_map, args.output_map or default_output_map(args.input_map),
+                                           args.fov_y, args.width)

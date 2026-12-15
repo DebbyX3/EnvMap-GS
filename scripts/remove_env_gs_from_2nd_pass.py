@@ -8,6 +8,7 @@ first pass PLY. Useful to combine the foreground with a baked environment map.
 """
 
 import argparse
+import os
 
 import numpy as np
 from plyfile import PlyData, PlyElement
@@ -17,8 +18,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--second_pass_ply", required=True, help="point_cloud.ply of the second pass (foreground + background).")
     parser.add_argument("--first_pass_ply", required=True, help="point_cloud.ply of the first pass (background).")
-    parser.add_argument("--output_ply", required=True, help="Output PLY with the foreground Gaussians only.")
+    parser.add_argument("--output_ply", default=None, help="Output PLY with the foreground Gaussians only; default: "
+                        "point_cloud_foreground_only.ply next to --second_pass_ply.")
     args = parser.parse_args()
+    if args.output_ply is None:
+        args.output_ply = os.path.join(os.path.dirname(os.path.abspath(args.second_pass_ply)), "point_cloud_foreground_only.ply")
 
     print(f"Loading second pass PLY: {args.second_pass_ply}")
     ply_second = PlyData.read(args.second_pass_ply)

@@ -2,7 +2,6 @@ import sys
 import numpy as np
 import struct
 from plyfile import PlyData, PlyElement
-import pycolmap
 import os
 import shutil
 import collections
@@ -920,14 +919,15 @@ def export_unity_cameras_json(images_info_world, cameras_info, out_json_path):
 
     print("Saved Unity cameras.json to:", out_json_path)
 
-parser = argparse.ArgumentParser(description="")
+parser = argparse.ArgumentParser(description="Rotate a Gaussian Splatting model and its COLMAP cameras so that +Y is the vertical axis (needed by the environment map scripts), and export them for Unity. All the outputs go to one folder, see --output_folder.")
 parser.add_argument("--sparse_folder", type=str, required=True, help="COLMAP sparse folder.")
 parser.add_argument("--cameras_bin_path", type=str, default=None, help="Path to cameras.bin.")
 parser.add_argument("--images_bin_path", type=str, default=None, help="Path to images.bin.")
 parser.add_argument("--ply_path_to_align", type=str, required=True, default=None, help="Path to ply file to align.")
+parser.add_argument("--output_folder", type=str, default=None, help="Folder for all the outputs (aligned point_cloud.ply, cameras.json, sparse/0, unity/, log). Default: <model>/aligned_to_world_axis when the ply is <model>/point_cloud/iteration_N/*.ply, otherwise an aligned_to_world_axis folder next to the ply.")
 parser.add_argument("--save_ply_path", type=str, default=None, help="Path to save aligned ply file.")
 parser.add_argument("--save_log_txt", type=str, default=None, help="Path to save log txt.")
-parser.add_argument("--dataset_base_folder", type=str, required=True, help="Dataset base folder.")
+parser.add_argument("--dataset_base_folder", type=str, default=None, help="Unused, kept for compatibility.")
 parser.add_argument("--save_images_cameras_folder", type=str, help="Path to folder to save the aligned images.bin and cameras.bin")
 parser.add_argument("--json_path_to_align", type=str, default=None, help="Unused, kept for compatibility: the aligned cameras.json is rebuilt from the COLMAP cameras.")
 parser.add_argument("--save_json_path", type=str, help="Path to save aligned cameras.json file.")
@@ -959,32 +959,37 @@ if cameras_bin_path is None:
 if images_bin_path is None:
     images_bin_path = f'{sparse_folder}/images.bin'
 
+# ------------- output paths: everything in one folder, unless a path is given explicitly
+output_folder = args.output_folder
+if output_folder is None:
+    ply_folder = Path(ply_path_to_align).resolve().parent
+    if ply_folder.parent.name == "point_cloud":      # <model>/point_cloud/iteration_N/point_cloud.ply
+        output_folder = ply_folder.parent.parent / "aligned_to_world_axis"
+    else:
+        output_folder = ply_folder / "aligned_to_world_axis"
+output_folder = str(output_folder)
+os.makedirs(f'{output_folder}/unity', exist_ok=True)
+print(f"Output folder: {output_folder}")
+
 if save_log_txt is None:
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    save_log_txt = f'{dataset_base_folder}/align_with_world_axis_infos_{timestamp}.txt'
+    save_log_txt = f'{output_folder}/align_log_{timestamp}.txt'
 
 if save_ply_path is None:
-    ply_filename = Path(ply_path_to_align).stem
-    ply_extension = Path(ply_path_to_align).suffix
-    ply_to_read_folder = str(Path(ply_path_to_align).parent)
-    save_ply_path = f'{ply_to_read_folder}/{ply_filename}_aligned_to_world_axis{ply_extension}'
+    save_ply_path = f'{output_folder}/point_cloud.ply'
 
-if save_unity_ply_path is None:
-    ply_filename = Path(ply_path_to_align).stem
-    ply_extension = Path(ply_path_to_align).suffix
-    ply_to_read_folder = str(Path(ply_path_to_align).parent)
-    save_unity_ply_path = f'{ply_to_read_folder}/{ply_filename}_aligned_to_world_axis_unity{ply_extension}'
+if save_json_path is None:
+    save_json_path = f'{output_folder}/cameras.json'
 
 if save_images_cameras_folder is None:
-    save_images_cameras_folder = f'{dataset_base_folder}/sparse_aligned_world/0'
-    os.makedirs(save_images_cameras_folder, exist_ok=True)
+    save_images_cameras_folder = f'{output_folder}/sparse/0'
+os.makedirs(save_images_cameras_folder, exist_ok=True)
 
-# The cameras.json files are written next to the aligned ply
-if save_json_path is None:
-    save_json_path = f'{Path(ply_path_to_align).parent}/cameras_aligned_to_world_axis.json'
+if save_unity_ply_path is None:
+    save_unity_ply_path = f'{output_folder}/unity/point_cloud.ply'
 
 if save_unity_json_path is None:
-    save_unity_json_path = f'{Path(ply_path_to_align).parent}/cameras_aligned_to_world_axis_unity.json'
+    save_unity_json_path = f'{output_folder}/unity/cameras.json'
 
 if skip_images_cameras_bin or skip_cameras_json:
     print("WARNING: Skipping creation of the following files:")
@@ -996,11 +1001,9 @@ if skip_images_cameras_bin or skip_cameras_json:
 sys.stdout = DualWriter(save_log_txt)
 sys.stderr = sys.stdout
 
-reconstruction = pycolmap.Reconstruction(sparse_folder)
-print(reconstruction.summary())
-
 cameras_info, intrinsic_matrix = parse_cameras(cameras_bin_path)
 images_info = parse_images(images_bin_path)
+print(f"Read {len(cameras_info)} camera model(s) and {len(images_info)} images from '{sparse_folder}'.")
 
 # ------------- up-vectors
 up_vectors = compute_up_vector(images_info)
@@ -1074,6 +1077,7 @@ example call (conda environment with the requirements of the scripts/ folder):
 
 python align_gs_and_cameras_with_world_axis.py ^
     --sparse_folder "<dataset>\\train\\sparse\\0" ^
-    --dataset_base_folder "<dataset>\\train" ^
     --ply_path_to_align "<model>\\point_cloud\\iteration_30000\\point_cloud.ply"
+
+writes everything to <model>\\aligned_to_world_axis
 '''
