@@ -28,4 +28,5 @@ The pipeline stops at the first failing step and prints which one. Look for the 
 | `already contains images` during the split | a split already exists: delete `<scene>/train/input` and `<scene>/test` to make a new one, or skip phase 1 with `--skip_prepare_dataset` |
 | `OMP: Error #15: Initializing libiomp5md.dll, but found libiomp5md.dll already initialized` | run this before training:<br>`set KMP_DUPLICATE_LIB_OK=TRUE`<br>or, to make it permanent:<br>`conda env config vars set KMP_DUPLICATE_LIB_OK=TRUE -n envmapgs` |
 | `First pass checkpoint not found` in the second pass | pass `--first_pass_checkpoint <first pass output>/gaussians_params_first_pass.pt` |
+| Many `Error: image '...' not found. Not blocking, but this image will be skipped` while rendering the test images | normal: the evaluation model contains the training and the test cameras, but only the test images are rendered. There is one message per training image, and the metrics are not affected |
 | `Cannot find the shell parameters` when resuming | run phase 2 again, or pass the values by hand (see [Resuming a run](pipeline.md#resuming-a-run)) |

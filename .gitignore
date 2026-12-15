@@ -12,5 +12,6 @@ code/GS-secondPass/assets/
 code/GS-secondPass/readme.md
 
 Video-Depth-Anything/.git/
+Video-Depth-Anything/metric_depth/checkpoints/
 __pycache__/
 *.pyc

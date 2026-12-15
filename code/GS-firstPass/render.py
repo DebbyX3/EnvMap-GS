@@ -12,6 +12,7 @@
 import torch
 from scene import Scene
 import os
+import shutil
 from tqdm import tqdm
 from os import makedirs
 from gaussian_renderer import render
@@ -30,8 +31,10 @@ def render_set(model_path, name, iteration, views, gaussians, pipeline, backgrou
     render_path = os.path.join(model_path, name, "ours_{}".format(iteration), "renders")
     gts_path = os.path.join(model_path, name, "ours_{}".format(iteration), "gt")
 
-    makedirs(render_path, exist_ok=True)
-    makedirs(gts_path, exist_ok=True)
+    # Start from empty folders: files left by an earlier run would be counted by the metrics
+    for path in (render_path, gts_path):
+        shutil.rmtree(path, ignore_errors=True)
+        makedirs(path)
 
     for idx, view in enumerate(tqdm(views, desc="Rendering progress")):
         rendering = render(view, gaussians, pipeline, background, use_trained_exp=train_test_exp, separate_sh=separate_sh)["render"]
@@ -42,8 +45,10 @@ def render_set(model_path, name, iteration, views, gaussians, pipeline, backgrou
                 rendering = rendering[..., rendering.shape[-1] // 2:]
                 gt = gt[..., gt.shape[-1] // 2:]
 
-        torchvision.utils.save_image(rendering, os.path.join(render_path, '{0:05d}'.format(idx) + ".png"))
-        torchvision.utils.save_image(gt, os.path.join(gts_path, '{0:05d}'.format(idx) + ".png"))
+        # Named after the photo of the camera (e.g. 00003.png), so that per_view.json says which photo each value is for
+        file_name = os.path.splitext(view.image_name)[0].replace("/", "_").replace("\\", "_") + ".png"
+        torchvision.utils.save_image(rendering, os.path.join(render_path, file_name))
+        torchvision.utils.save_image(gt, os.path.join(gts_path, file_name))
 
 
 # The purpose of the render_sets function is to generate rendered images from the model 

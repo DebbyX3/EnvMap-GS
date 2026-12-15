@@ -190,7 +190,7 @@ The **final model** is:
 code/GS-secondPass/output/<run>-2ndPass/point_cloud/iteration_<N>/point_cloud.ply
 ```
 
-It contains both foreground and background Gaussians and opens in any standard 3DGS viewer. The metrics of the test set are in `results.json` and `per_view.json` in the same `<run>-2ndPass` folder.
+It contains both foreground and background Gaussians and opens in any standard 3DGS viewer. The metrics of the test set are in `results.json` and `per_view.json` in the same `<run>-2ndPass` folder. The rendered test images, with the matching photos, are in `<run>-2ndPass/train/ours_<N>/renders` and `gt`, named as the original photos (e.g. `00003.png`), like the keys of `per_view.json`. They are in `train/` because the test images are first registered in the training COLMAP model, and `render.py` loads them as a training set: the `test/` folder stays empty. Only the test images are rendered and evaluated.
 
 To bake the background into an environment map, see [Baking the environment map](environment_map.md). The results go to two new subfolders of the first pass output: `aligned_to_world_axis/` and `envmap/`.
 
