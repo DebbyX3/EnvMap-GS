@@ -11,7 +11,7 @@ Official code for the paper:
 
 EnvMap-GS reconstructs **"inside-out" outdoor captures**: the camera moves inside a small area (the *navigation area*) but looks out at a much larger environment (sky, mountains, distant buildings). Standard 3D Gaussian Splatting fills these scenes with floaters. EnvMap-GS splits the scene by the distance from the center of the navigation area:
 
-- the **background** (farther than `Ri`) is initialized on a geodesic sphere and optimized first, constrained inside a spherical shell between `Ri` and `Ro`;
+- the **background** (farther than `Ri`) is initialized on a geodesic sphere and optimized first, constrained inside a spherical shell between `Ri` and `Ro`
 - the **foreground** (closer than `Ri`) is initialized from the COLMAP points and optimized on top of the frozen background.
 
 The background Gaussians can then be **baked into an equirectangular environment map**, which is much cheaper to render (e.g. for VR).
@@ -148,7 +148,7 @@ Distances are measured in meters from the center of the training cameras. `Ri` s
 | [Installation](docs/installation.md) | install step by step, with a check after each step |
 | [Running the pipeline](docs/pipeline.md) | prepare a scene, all the pipeline options, choose `Ri` and `Ro`, find the outputs, resume a run |
 | [Running the steps manually](docs/manual_steps.md) | run or debug a single step, with the exact commands of the pipeline |
-| [Baking the environment map](docs/environment_map.md) | turn the background into an equirectangular map, in one command; 360° image, cubemap; extra utilities (Unity export, foreground-only PLY) |
+| [Baking the environment map](docs/environment_map.md) | turn the background into an equirectangular map, in one command. 360° image, cubemap. extra utilities (Unity export, foreground-only PLY) |
 | [Troubleshooting](docs/troubleshooting.md) | fix the known errors |
 
 ## Datasets
@@ -178,6 +178,8 @@ The paper uses four scenes:
 ## License and citation
 
 The Gaussian Splatting code in `code/` derives from the [3DGS code of Inria and MPII](https://github.com/graphdeco-inria/gaussian-splatting) and is released under its license (non-commercial use, see `code/*/LICENSE.md`). Video-Depth-Anything is released under Apache-2.0, but the metric *Large* model weights are under CC-BY-NC-4.0 (see `Video-Depth-Anything/README.md`).
+
+The 360° rasterizer in `code/submodules/diff-gaussian-rasterization-360`, used only by `render_spherical.py`, is a modified copy of [360-diff-gaussian-rasterization](https://github.com/inuex35/360-diff-gaussian-rasterization) by inuex35 (from the [360-gaussian-splatting](https://github.com/inuex35/360-gaussian-splatting) project), under the same Inria license. The changes are listed in its `ENVMAPGS_CHANGES.md`.
 
 The *Fields* dataset is distributed under the license stated on its [Zenodo page](https://doi.org/10.5281/zenodo.25067093).
 
