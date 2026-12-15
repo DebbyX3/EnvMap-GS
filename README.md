@@ -22,6 +22,8 @@ The background Gaussians can then be **baked into an equirectangular environment
 
 You can create a reconstruction starting from your own scene. Each step links to the detailed instructions.
 
+(Full installation guide: [Installation](docs/installation.md))
+
 ### 1. Install the requirements
 
 Tested on Windows 11 with an RTX 5090. 
