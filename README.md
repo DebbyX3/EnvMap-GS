@@ -9,7 +9,7 @@ Official code for the paper:
 > [!NOTE]
 > Presented at Computer Graphics International 2026 (CGI2026) — Best Presentation Award
 
-EnvMap-GS reconstructs **"inside-out" outdoor captures**: the camera moves inside a small area (the *navigation area*) but looks out at a much larger environment (sky, mountains, distant buildings). Standard 3D Gaussian Splatting fills these scenes with *floaters*. EnvMap-GS splits the scene by the distance from the center of the navigation area:
+EnvMap-GS reconstructs **"inside-out" outdoor captures**: the camera moves inside a small area (the *navigation area*) but looks out at a much larger environment (sky, mountains, distant buildings). Standard 3D Gaussian Splatting fills these scenes with floaters. EnvMap-GS splits the scene by the distance from the center of the navigation area:
 
 - the **background** (farther than `Ri`) is initialized on a geodesic sphere and optimized first, constrained inside a spherical shell between `Ri` and `Ro`;
 - the **foreground** (closer than `Ri`) is initialized from the COLMAP points and optimized on top of the frozen background.
@@ -20,18 +20,20 @@ The background Gaussians can then be **baked into an equirectangular environment
 
 ## Quick start
 
-From zero to a reconstruction of your own scene. Each step links to the detailed instructions.
+You can create a reconstruction starting from your own scene. Each step links to the detailed instructions.
 
 ### 1. Install the requirements
 
-Tested on Windows 11 with an RTX 5090. Install:
+Tested on Windows 11 with an RTX 5090. 
+
+Install:
 
 - [CUDA Toolkit 12.8](https://developer.nvidia.com/cuda-toolkit-archive)
 - [Visual Studio 2019 Build Tools](https://visualstudio.microsoft.com/vs/older-downloads/), with *Desktop development with C++* and **MSVC v142**
 - [COLMAP](https://colmap.github.io/), added to the `PATH`
-- [Miniconda](https://docs.conda.io/en/latest/miniconda.html)
+- [Miniconda](https://docs.conda.io/en/latest/miniconda.html) or Anaconda
 
-How to check each of them: [Installation, step 2](docs/installation.md#2-check-cuda-and-visual-studio).
+How to check each of them: [Installation, step 2](docs/installation.md#2-check-cuda-and-visual-studio)
 
 ### 2. Install EnvMap-GS
 
@@ -86,6 +88,7 @@ C:/data/my_scene/
   ```bat
   ffmpeg -i video.mp4 -vf fps=2 C:/data/my_scene/all_imgs/frame_%05d.png
   ```
+  (assuming you have ffmpeg installed)
 
 More details: [Preparing a scene](docs/pipeline.md#preparing-a-scene).
 
@@ -98,9 +101,12 @@ python scripts/automatic_pipeline.py --dataset_base_folder "C:/data/my_scene" --
 ```
 
 - `--dataset_base_folder` is the scene folder of step 4.
-- `--scale_imgs` rescales the images to 1600 px on the longest side; omit it to keep the original size.
+- `--scale_imgs` rescales the images to 1600 px on the longest side. Omit it to keep the original size.
 - It runs everything: COLMAP, depth estimation, the two Gaussian Splatting passes and the evaluation. The training alone takes about 40–50 minutes on an RTX 5090.
-- The foreground/background threshold `Ri` is chosen automatically. To set it yourself, add `--distance_threshold 40` (a value in meters) or `--distance_threshold interactive` (pick it by clicking on the distance maps): see [Choosing `Ri` and `Ro`](docs/pipeline.md#choosing-ri-and-ro).
+- **Foreground/Background threshold**
+  - The foreground/background threshold `Ri` is chosen automatically. To set it yourself, add `--distance_threshold 40` (a value in meters) or `--distance_threshold interactive` (pick it by clicking on the distance maps): see [Choosing `Ri` and `Ro`](docs/pipeline.md#choosing-ri-and-ro).
+- All pipeline options: see [Running the pipeline](docs/pipeline.md)
+- Each phase can be skipped to re-run only the later ones: see [Resuming a run](docs/pipeline.md#resuming-a-run).
 
 ### 6. Look at the result
 
@@ -110,11 +116,11 @@ The final model, with foreground and background, is:
 code/GS-secondPass/output/my_scene-shell_from_<Ri>_to_200.0-2ndPass/point_cloud/iteration_30000/point_cloud.ply
 ```
 
-- It opens in any 3DGS viewer, e.g. [SuperSplat](https://superspl.at/editor) in the browser (drag and drop the file).
+- It opens in any 3DGS viewer (e.g. the official 3DGS local viewer, or [SuperSplat](https://superspl.at/editor) in the browser (drag and drop the file)).
 - The test metrics (SSIM, PSNR, LPIPS) are in `results.json`, in the `...-2ndPass` folder.
 - To bake the background into an environment map: [Baking the environment map](docs/environment_map.md).
 
-### 7. Something went wrong?
+### 7. Issues?
 
 The pipeline stops at the first failing step and prints which one: see [Troubleshooting](docs/troubleshooting.md).
 
@@ -147,14 +153,14 @@ Distances are measured in meters from the center of the training cameras. `Ri` s
 
 The paper uses four scenes:
 
-| Scene | Source | `Ri` (m) used in the paper | `Ri` (m) from the heuristic |
-|---|---|---|---|
-| *Person* | [Nerfstudio](https://docs.nerf.studio/) | 30 | 30 |
-| *Plane* | [Nerfstudio](https://docs.nerf.studio/) | 40 | 20 |
-| *Francis* | [Tanks and Temples](https://www.tanksandtemples.org/) | 20 | 20 |
-| *Fields* | ours, [Zenodo](https://doi.org/10.5281/zenodo.25067093) | 80 | 80 |
+| Scene | Source | `Ri` (m) used in the paper |
+|---|---|---|
+| *Person* | [Nerfstudio](https://docs.nerf.studio/) | 30 |
+| *Plane* | [Nerfstudio](https://docs.nerf.studio/) | 40 |
+| *Francis* | [Tanks and Temples](https://www.tanksandtemples.org/) | 20 |
+| *Fields* | ours, [Zenodo](https://doi.org/10.5281/zenodo.25067093) | 80 |
 
-`Ro` = 200 m for all of them. To reproduce *Plane*, pass `--distance_threshold 40`.
+`Ro` = 200 m for all of them.
 
 ### Fields
 
