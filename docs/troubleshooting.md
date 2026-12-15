@@ -30,3 +30,4 @@ The pipeline stops at the first failing step and prints which one. Look for the 
 | `First pass checkpoint not found` in the second pass | pass `--first_pass_checkpoint <first pass output>/gaussians_params_first_pass.pt` |
 | Many `Error: image '...' not found. Not blocking, but this image will be skipped` while rendering the test images | normal: the evaluation model contains the training and the test cameras, but only the test images are rendered. There is one message per training image, and the metrics are not affected |
 | `Cannot find the shell parameters` when resuming | run phase 2 again, or pass the values by hand (see [Resuming a run](pipeline.md#resuming-a-run)) |
+| `ModuleNotFoundError: No module named 'diff_gaussian_rasterization_360'` in `render_spherical.py` or `bake_environment_map.py --spherical` | compile the optional 360° rasterizer, see [Installation, step 6](installation.md#6-optional-compile-the-360-rasterizer) |
