@@ -4,10 +4,11 @@
 
 1. [Preparing a scene](#preparing-a-scene)
 2. [Running the pipeline](#running-the-pipeline)
-3. [Choosing `Ri` and `Ro`](#choosing-ri-and-ro)
-4. [Outputs](#outputs)
-5. [Resuming a run](#resuming-a-run)
-6. [Repository structure](#repository-structure)
+3. [Synthetic scenes with known poses](#synthetic-scenes-with-known-poses)
+4. [Choosing `Ri` and `Ro`](#choosing-ri-and-ro)
+5. [Outputs](#outputs)
+6. [Resuming a run](#resuming-a-run)
+7. [Repository structure](#repository-structure)
 
 To run each step by hand instead, see [Running the steps manually](manual_steps.md).
 
@@ -35,6 +36,7 @@ Everything else is created inside `my_scene/` by the pipeline.
   ```
 
 - To try the method on the scenes of the paper, see [Datasets](../README.md#datasets).
+- For a synthetic scene whose camera poses are already known (e.g. rendered in Blender), see [Synthetic scenes with known poses](#synthetic-scenes-with-known-poses) instead: no `all_imgs/` is needed.
 
 ## Running the pipeline
 
@@ -46,6 +48,8 @@ Everything else is created inside `my_scene/` by the pipeline.
 | 2. thresholds | choice of `Ri`, masked background images, background point cloud on the spherical shell, foreground point cloud |
 | 3. gs | first pass (background), then second pass (foreground) |
 | 4. eval | registration of the test images, rendering, metrics (SSIM, PSNR, LPIPS) |
+
+The split can be skipped when it is already done ([Images already split](#images-already-split)). For a synthetic scene with known poses, the split, COLMAP and the registration of the test images are all replaced by the known poses ([Synthetic scenes with known poses](#synthetic-scenes-with-known-poses)).
 
 Run it from the repository root. The script itself only needs Python ≥ 3.8 (any environment, even `base`), plus `conda` and `colmap` in the `PATH`: each step runs in the `envmapgs` environment through `conda run`.
 
@@ -102,11 +106,98 @@ The main ones (run with `--help` for all of them):
 | `--seed` | seed of the random train/test split, for reproducibility |
 | `--train_list`, `--test_list` | text files with the names of the train and test images (one per line), to use a given split instead of the random one. Names are matched without extension, so the lists still work after the conversion to PNG |
 | `--colmap_executable` | path to COLMAP, if it is not in the `PATH` |
+| `--skip_split` | the images are already split in `train/input` and `test`: skips the PNG conversion and the split, see [Images already split](#images-already-split) |
+| `--colmap_train_folder` | existing COLMAP dataset for training (e.g. a synthetic scene): skips the split and COLMAP, see [Synthetic scenes with known poses](#synthetic-scenes-with-known-poses) |
+| `--test_folder` | test images with known poses, used instead of registering the test images with COLMAP, see [Synthetic scenes with known poses](#synthetic-scenes-with-known-poses) |
 | `--conda_env` | name of the conda environment, if different from `envmapgs` (`--conda_3DGS_VR`, `--conda_video_depth_anything`, `--conda_gs` run a part in a different environment) |
 
 The code folders default to the ones in this repository; they can be changed with `--scripts_folder`, `--video_depth_anything_metric_folder`, `--gs_first_pass_folder`, `--gs_second_pass_folder`.
 
+### Images already split
+
+If the train/test split is already done, put the training images in `<scene>/train/input` and the test images in `<scene>/test`, as PNG, and add `--skip_split`. The PNG conversion and the split are skipped; COLMAP still runs on the training images, and the test images are registered with COLMAP in phase 4, as usual.
+
+For a synthetic scene whose camera poses are already known, see [Synthetic scenes with known poses](#synthetic-scenes-with-known-poses).
+
 The pipeline never waits for keyboard input (only `--distance_threshold interactive` opens a window, see below) and stops at the first failing step, printing which one: see [Troubleshooting](troubleshooting.md).
+
+## Synthetic scenes with known poses
+
+In a synthetic scene (e.g. rendered in Blender) the poses of all the cameras are known exactly, and the train/test split is decided when rendering, e.g. one camera path for training and another one for testing. The pipeline can then skip the split, COLMAP and the registration of the test images, and use the known poses instead.
+
+### What to prepare
+
+Two folders, one for training and one for testing:
+
+```
+train_colmap/          # training set: --colmap_train_folder
+├── images/            # training images
+└── sparse/0/          # COLMAP model WITH 3D points: cameras, images, points3D (.bin or .txt)
+
+test_capture/          # test set: --test_folder
+├── images/            # test images
+├── cameras.txt        # COLMAP model of the test cameras (.txt or .bin),
+└── images.txt         # here or in sparse/0/; no 3D points needed
+```
+
+Both must satisfy these requirements:
+
+- **Same reference frame.** Train and test poses must be in the same coordinates, e.g. both exported from the same Blender scene. Do not rescale or realign one of the two.
+- **Undistorted cameras.** `PINHOLE` or `SIMPLE_PINHOLE` (Blender renders have no distortion).
+- **PNG images.** The masked background images need an alpha channel.
+- **3D points in the training model.** They are used by the `Ri` heuristic and as the foreground point cloud. The test model needs none.
+
+Test images may have the same names as the training ones: they are kept in separate folders.
+
+### Getting the 3D points of the training set
+
+If the training model has the poses but no 3D points (e.g. an empty `points3D.txt` written by the Blender export), triangulate them with COLMAP, keeping the known poses fixed. Start from a folder with `images/`, `cameras.txt`, `images.txt` and `points3D.txt` (it can be empty), and run, inside it:
+
+```bat
+mkdir sparse\0
+colmap feature_extractor --database_path database.db --image_path images --ImageReader.single_camera 1 --ImageReader.camera_model PINHOLE --ImageReader.camera_params "<fx>,<fy>,<cx>,<cy>"
+colmap exhaustive_matcher --database_path database.db
+colmap point_triangulator --database_path database.db --image_path images --input_path . --output_path sparse/0
+```
+
+`<fx>,<fy>,<cx>,<cy>` are the intrinsics in `cameras.txt`. `point_triangulator` only adds the 3D points: the poses in `sparse/0` are the ones of `images.txt`. The folder, with `images/` and `sparse/0/`, can then be passed as `--colmap_train_folder`.
+
+### Running the pipeline
+
+```bat
+python scripts/automatic_pipeline.py --dataset_base_folder "C:/data/synthetic_run" --colmap_train_folder "C:/data/synthetic_scene/train_colmap" --test_folder "C:/data/synthetic_scene/test_capture"
+```
+
+- `--dataset_base_folder` is a new folder, where the pipeline writes everything: no `all_imgs/` is needed, and the two input folders are not modified.
+- `Ri`, `Ro`, `--iterations` and the other options work as usual.
+- `--seed`, `--train_list`, `--test_list`, `--scale_imgs`, `--convert_in_png` and `--skip_split` refer to the split, so the pipeline refuses them with `--colmap_train_folder`.
+
+Compared to a normal run, only phases 1 and 4 change:
+
+| Phase | What happens |
+|---|---|
+| 1. prepare | `train_colmap` is copied to `<scene>/train` (`images/` and `sparse/0/`; a text model is converted to binary). No split, no COLMAP. Depth maps and Distance-from-Center maps as usual |
+| 2. thresholds | unchanged |
+| 3. gs | unchanged |
+| 4. eval | no COLMAP registration: `scripts/add_test_images_with_known_poses.py` writes the test images and their known poses to `<scene>/register_test_in_train`. Rendering and metrics as usual |
+
+Pass both options together. With `--colmap_train_folder` alone, phase 4 would register `<scene>/test` with COLMAP, which needs a test folder and the files of a COLMAP run that does not exist here: in that case add `--skip_eval`.
+
+### Resuming a synthetic run
+
+Phase 1 copies the training set again every time, and recomputes the depth maps. To re-run only the later phases, drop `--colmap_train_folder` and add `--skip_prepare_dataset`. Keep `--test_folder` for the evaluation.
+
+Another `Ri` on the same prepared dataset:
+
+```bat
+python scripts/automatic_pipeline.py --dataset_base_folder "C:/data/synthetic_run" --skip_prepare_dataset --distance_threshold 60 --test_folder "C:/data/synthetic_scene/test_capture"
+```
+
+Only the evaluation of a model already trained with `Ri` = 50 m (e.g. on another test set):
+
+```bat
+python scripts/automatic_pipeline.py --dataset_base_folder "C:/data/synthetic_run" --skip_prepare_dataset --skip_change_thresholds --skip_gs --distance_threshold 50 --test_folder "C:/data/synthetic_scene/test_capture"
+```
 
 ## Choosing `Ri` and `Ro`
 
@@ -176,7 +267,7 @@ my_scene/
 │   ├── points3d_in_threshold_<Ri>.ply             # foreground point cloud
 │   ├── dataset_info_donut_random_from_<Ri>_to_<Ro>.txt            # log of the shell generation
 │   └── envmapgs_values_from_<Ri>_to_<Ro>.json     # scene center and radii, used to resume
-└── register_test_in_train/                        # test images registered in the training model
+└── register_test_in_train/                        # test images registered in the training model (or with their known poses, --test_folder)
 
 code/GS-firstPass/data/my_scene-shell_from_<Ri>_to_<Ro>-1stPass/    # first pass dataset
 code/GS-firstPass/output/my_scene-shell_from_<Ri>_to_<Ro>-1stPass/  # first pass model + gaussians_params_first_pass.pt
@@ -205,6 +296,8 @@ Each phase can be skipped, to re-run only the later ones:
 | `--skip_gs` | phase 3 |
 | `--skip_eval` | phase 4 |
 | `--skip_registration_in_train` | only the registration of the test images in phase 4 (`--registration_folder` to use another folder) |
+
+For a synthetic scene run with `--colmap_train_folder` and `--test_folder`, see [Resuming a synthetic run](#resuming-a-synthetic-run).
 
 ### Try another `Ri` on an already prepared dataset
 
@@ -243,6 +336,7 @@ Phase 2 saves the shell parameters in `train/envmapgs_values_from_<Ri>_to_<Ro>.j
 │   ├── generate_geodesic_points_faster_depth.py    # variant placing points at their depth (not used, see paper Sec. 3.2.1)
 │   ├── keep_only_3Dpoints_using_depth_threshold.py # foreground point cloud (DFC < Ri)
 │   ├── register_new_images_colmap.py           # registers the test images in the training COLMAP model
+│   ├── add_test_images_with_known_poses.py     # evaluation folder from test images with known poses (e.g. Blender)
 │   ├── align_gs_and_cameras_with_world_axis.py # aligns a model and its cameras to the world axes (and exports for Unity)
 │   ├── remove_env_gs_from_2nd_pass.py          # keeps only the foreground Gaussians of a second pass model
 │   └── utils/read_write_model.py               # COLMAP I/O

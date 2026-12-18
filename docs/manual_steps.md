@@ -149,6 +149,12 @@ Then:
 python scripts/register_new_images_colmap.py --existing_source_path "<scene>/register_test_in_train"
 ```
 
+If the test poses are already known (e.g. a Blender scene, see [Synthetic scenes with known poses](pipeline.md#synthetic-scenes-with-known-poses)), use them instead of registering the images:
+
+```bat
+python scripts/add_test_images_with_known_poses.py --test_folder "<test capture>" --output_folder "<scene>/register_test_in_train"
+```
+
 **Render and compute the metrics** (with the first pass code):
 
 ```bat

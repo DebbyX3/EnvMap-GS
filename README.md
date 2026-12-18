@@ -94,6 +94,8 @@ C:/data/my_scene/
 
 More details: [Preparing a scene](docs/pipeline.md#preparing-a-scene).
 
+**Synthetic scene (e.g. Blender) with known camera poses and train/test split?** Skip this step and see [Synthetic scenes with known poses](docs/pipeline.md#synthetic-scenes-with-known-poses): the pipeline uses your poses instead of COLMAP and of the random split.
+
 ### 5. Run the pipeline
 
 From the repository root, in the *Anaconda Prompt*:
@@ -139,6 +141,8 @@ The pipeline stops at the first failing step and prints which one: see [Troubles
 | 3. gs | first pass (background), then second pass (foreground) |
 | 4. eval | registration of the test images, rendering, metrics (SSIM, PSNR, LPIPS) |
 
+For synthetic scenes with known poses, the split, COLMAP and the registration of the test images are replaced by the known poses: see [Synthetic scenes with known poses](docs/pipeline.md#synthetic-scenes-with-known-poses).
+
 Distances are measured in meters from the center of the training cameras. `Ri` separates foreground and background, and is chosen by the heuristic of the paper unless you give it. `Ro` (200 m by default) is the distance beyond which a point is considered at infinity (sky). Each phase can be skipped to re-run only the later ones: see [Resuming a run](docs/pipeline.md#resuming-a-run).
 
 ## Documentation
@@ -146,7 +150,7 @@ Distances are measured in meters from the center of the training cameras. `Ri` s
 | Page | Read it to |
 |---|---|
 | [Installation](docs/installation.md) | install step by step, with a check after each step |
-| [Running the pipeline](docs/pipeline.md) | prepare a scene, all the pipeline options, choose `Ri` and `Ro`, find the outputs, resume a run |
+| [Running the pipeline](docs/pipeline.md) | prepare a scene, all the pipeline options, run on a synthetic scene with known poses, choose `Ri` and `Ro`, find the outputs, resume a run |
 | [Running the steps manually](docs/manual_steps.md) | run or debug a single step, with the exact commands of the pipeline |
 | [Baking the environment map](docs/environment_map.md) | turn the background into an equirectangular map, in one command. 360° image, cubemap. extra utilities (Unity export, foreground-only PLY) |
 | [Troubleshooting](docs/troubleshooting.md) | fix the known errors |

@@ -4,12 +4,15 @@ Splatting passes and the test-set metrics.
 
 Phases (each one can be skipped, see --help):
   1. prepare    : (PNG conversion, rescaling), train/test split, COLMAP, metric depth
-                  maps (Video-Depth-Anything), Distance-from-Center maps
+                  maps (Video-Depth-Anything), Distance-from-Center maps. The split
+                  (--skip_split), or both the split and COLMAP (--colmap_train_folder),
+                  can be skipped when they are already done
   2. thresholds : choice of Ri (heuristic of the paper, a value given by hand, or a
                   window where Ri is picked on the distance maps), masked background
                   images, geodesic background point cloud, filtered foreground point cloud
   3. gs         : first pass (background) and second pass (foreground)
-  4. eval       : registration of the test images, rendering, metrics
+  4. eval       : registration of the test images (or their known poses, --test_folder),
+                  rendering, metrics
 
 Every step runs in the 'envmapgs' conda environment (envs/envmapgs.yml) through
 'conda run', so this script only needs a plain Python 3 to be launched. Each part
@@ -134,6 +137,10 @@ class Paths:
 
         self.register_test = os.path.join(self.base, "register_test_in_train")
 
+        # Optional inputs: an existing COLMAP dataset for training, test images with known poses
+        self.colmap_train = os.path.abspath(args.colmap_train_folder) if args.colmap_train_folder else None
+        self.test_known_poses = os.path.abspath(args.test_folder) if args.test_folder else None
+
         self.gs_first_pass = os.path.abspath(args.gs_first_pass_folder)
         self.gs_second_pass = os.path.abspath(args.gs_second_pass_folder)
         self.video_depth_anything = os.path.abspath(args.video_depth_anything_metric_folder)
@@ -169,7 +176,20 @@ class Paths:
 
 # ----------------------------------------------------------------------------- phases
 
-def prepare_dataset(args, paths):
+def list_image_files(folder):
+    return sorted(f for f in os.listdir(folder) if os.path.splitext(f)[1].lower() in IMAGE_EXTENSIONS)
+
+
+def require_png(folder, images):
+    # The masked background images need an alpha channel, so every image must be PNG
+    not_png = [f for f in images if os.path.splitext(f)[1].lower() != ".png"]
+    if not_png:
+        raise PipelineError(f"{len(not_png)} images in '{folder}' are not PNG, e.g. {not_png[:3]}. "
+                            "The masked background images need an alpha channel: convert them to PNG first.")
+
+
+def split_dataset(args, paths):
+    """PNG conversion, rescaling and train/test split of the images in 'all_imgs'."""
     require_folder(paths.all_imgs, "Put the input images (or video frames) in an 'all_imgs' subfolder of --dataset_base_folder.")
     images = paths.all_imgs
     extensions = {os.path.splitext(f)[1].lower() for f in os.listdir(images)} & IMAGE_EXTENSIONS
@@ -199,11 +219,65 @@ def prepare_dataset(args, paths):
             split_args += ["--seed", args.seed]
     run(args.conda_3DGS_VR, paths.script("split_train_test.py"), split_args)
 
-    log_step("Running COLMAP on the training images")
-    colmap_args = ["-s", paths.train]
-    if args.colmap_executable:
-        colmap_args += ["--colmap_executable", args.colmap_executable]
-    run(args.conda_3DGS_VR, paths.script("convertDeborah.py"), colmap_args)
+
+def check_existing_split(paths):
+    """--skip_split: the images are already in 'train/input' (and the test images in 'test')."""
+    train_input = os.path.join(paths.train, "input")
+    require_folder(train_input, "With --skip_split the training images must be in '<dataset>/train/input' "
+                                "(and the test images in '<dataset>/test').")
+    images = list_image_files(train_input)
+    if not images:
+        raise PipelineError(f"No images found in '{train_input}'.")
+    require_png(train_input, images)
+    log_step(f"Using the existing split: {len(images)} training images in '{train_input}'")
+
+
+def copy_colmap_train(args, paths):
+    """--colmap_train_folder: copy an existing COLMAP dataset (images/ + sparse/0/) to 'train'."""
+    src_images = os.path.join(paths.colmap_train, "images")
+    src_sparse = os.path.join(paths.colmap_train, "sparse", "0")
+    hint = "--colmap_train_folder must contain 'images' and 'sparse/0' (undistorted images and COLMAP model)."
+    require_folder(src_images, hint)
+    require_folder(src_sparse, hint)
+    images = list_image_files(src_images)
+    if not images:
+        raise PipelineError(f"No images found in '{src_images}'.")
+    require_png(src_images, images)
+
+    # Never mix two datasets in the same 'train' folder
+    if os.path.isdir(paths.train_images) and list_image_files(paths.train_images) != images:
+        raise PipelineError(f"'{paths.train_images}' already contains other images. "
+                            "Use another --dataset_base_folder, or delete its 'train' folder.")
+
+    log_step(f"Copying the existing COLMAP dataset '{paths.colmap_train}' (no train/test split, no COLMAP)")
+    copy_folder_content(src_images, paths.train_images)
+    copy_folder_content(src_sparse, paths.sparse)
+
+    # The next steps read the binary model
+    if not all(os.path.isfile(f) for f in (paths.cameras_bin, paths.images_bin, paths.points3D_bin)):
+        print("No binary COLMAP model found: converting the text model to binary")
+        colmap = args.colmap_executable or "colmap"
+        cmd = [colmap, "model_converter", "--input_path", paths.sparse, "--output_path", paths.sparse, "--output_type", "BIN"]
+        print("$ " + subprocess.list2cmdline(cmd), flush=True)
+        if subprocess.run(cmd).returncode != 0:
+            raise PipelineError(f"COLMAP could not convert the model in '{paths.sparse}' to binary.")
+    print(f"Copied {len(images)} images and the COLMAP model to '{paths.train}'")
+
+
+def prepare_dataset(args, paths):
+    if paths.colmap_train:
+        copy_colmap_train(args, paths)
+    else:
+        if args.skip_split:
+            check_existing_split(paths)
+        else:
+            split_dataset(args, paths)
+
+        log_step("Running COLMAP on the training images")
+        colmap_args = ["-s", paths.train]
+        if args.colmap_executable:
+            colmap_args += ["--colmap_executable", args.colmap_executable]
+        run(args.conda_3DGS_VR, paths.script("convertDeborah.py"), colmap_args)
 
     log_step("Estimating metric depth maps (Video-Depth-Anything)")
     # run_on_img_sequence.py loads './checkpoints/...', so it must run from its own folder
@@ -351,6 +425,15 @@ def register_test_images(args, paths):
     return paths.register_test
 
 
+def add_test_images_with_known_poses(args, paths):
+    """--test_folder: use the known poses of the test images instead of registering them with COLMAP."""
+    log_step("Adding the test images with their known poses (no COLMAP registration)")
+    require_folder(paths.test_known_poses, "--test_folder must contain 'images' and the COLMAP model of the test cameras.")
+    run(args.conda_3DGS_VR, paths.script("add_test_images_with_known_poses.py"),
+        ["--test_folder", paths.test_known_poses, "--output_folder", paths.register_test])
+    return paths.register_test
+
+
 def evaluate(args, paths, ri, ro, registration_folder):
     model = paths.gs_output(ri, ro, "2ndPass")
     require_folder(model, "Train the two Gaussian Splatting passes first.")
@@ -378,6 +461,18 @@ def parse_args():
     data.add_argument("--train_list", default=None, help="Text file with the names of the training images (one per line), instead of the random split.")
     data.add_argument("--test_list", default=None, help="Text file with the names of the test images; required with --train_list.")
     data.add_argument("--colmap_executable", default="", help="Path to COLMAP, if it is not in the PATH.")
+    data.add_argument("--skip_split", action="store_true",
+                      help="The images are already split: training images in '<dataset>/train/input', test images in "
+                           "'<dataset>/test'. COLMAP still runs on the training images.")
+    data.add_argument("--colmap_train_folder", default=None,
+                      help="Existing COLMAP dataset used for training, with 'images' and 'sparse/0' (e.g. a synthetic "
+                           "Blender scene already triangulated): it is copied to '<dataset>/train', and the train/test "
+                           "split and COLMAP are skipped.")
+    data.add_argument("--test_folder", default=None,
+                      help="Test images with known poses, with 'images' and the COLMAP model of the test cameras "
+                           "(cameras/images .txt or .bin, in the folder itself or in 'sparse/0'). They are used for the "
+                           "evaluation instead of registering the '<dataset>/test' images with COLMAP. The poses must be "
+                           "in the same reference frame as the training model (e.g. both from the same Blender scene).")
 
     shell = parser.add_argument_group("spherical shell")
     shell.add_argument("--distance_threshold", default="auto",
@@ -428,6 +523,22 @@ def parse_args():
     for list_file in (args.train_list, args.test_list):
         if list_file and not os.path.isfile(list_file):
             parser.error(f"Split file not found: {list_file}")
+    # Options of the train/test split that would be silently ignored
+    split_options = {"--train_list": args.train_list, "--seed": args.seed is not None,
+                     "--scale_imgs": args.scale_imgs, "--convert_in_png": args.convert_in_png}
+    split_skipped_by = "--colmap_train_folder" if args.colmap_train_folder else "--skip_split" if args.skip_split else None
+    unused = [name for name, given in split_options.items() if given]
+    if split_skipped_by and unused:
+        parser.error(f"{split_skipped_by} skips the train/test split: {', '.join(unused)} cannot be used with it.")
+    if args.colmap_train_folder and args.skip_split:
+        parser.error("--colmap_train_folder already skips the split: do not pass --skip_split.")
+    if args.colmap_train_folder and args.skip_prepare_dataset:
+        parser.error("--colmap_train_folder is used by the 'prepare' phase: do not pass --skip_prepare_dataset.")
+    for option, folder in (("--colmap_train_folder", args.colmap_train_folder), ("--test_folder", args.test_folder)):
+        if folder and not os.path.isdir(folder):
+            parser.error(f"{option}: folder not found: {folder}")
+    if args.test_folder and args.skip_registration_in_train:
+        parser.error("--test_folder creates the registration folder: do not pass --skip_registration_in_train.")
     if args.distance_threshold not in ("auto", "interactive"):
         try:
             if float(args.distance_threshold) <= 0:
@@ -466,6 +577,8 @@ def main():
         if args.skip_registration_in_train:
             registration_folder = os.path.abspath(args.registration_folder or paths.register_test)
             require_folder(registration_folder, "Pass --registration_folder, or do not pass --skip_registration_in_train.")
+        elif paths.test_known_poses:
+            registration_folder = add_test_images_with_known_poses(args, paths)
         else:
             registration_folder = register_test_images(args, paths)
         evaluate(args, paths, ri, ro, registration_folder)
