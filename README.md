@@ -98,7 +98,7 @@ More details: [Preparing a scene](docs/pipeline.md#preparing-a-scene).
 
 ### 5. Run the pipeline
 
-Open a **new** *Anaconda Prompt* and, from the repository root, **without activating `envmapgs`** (the pipeline activates it by itself for each step; if it was activated in the same prompt, even with a later `conda deactivate`, Windows stops with `The input line is too long`):
+Open a **new** *Anaconda Prompt* and, from the repository root, **without activating `envmapgs`** (the pipeline activates it by itself; if it was activated in the same prompt, even with a later `conda deactivate`, Windows stops with `The input line is too long`):
 
 ```bat
 python scripts/automatic_pipeline.py --dataset_base_folder "C:/data/my_scene" --scale_imgs

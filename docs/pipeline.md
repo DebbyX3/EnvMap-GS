@@ -51,9 +51,9 @@ Everything else is created inside `my_scene/` by the pipeline.
 
 The split can be skipped when it is already done ([Images already split](#images-already-split)). For a synthetic scene with known poses, the split, COLMAP and the registration of the test images are all replaced by the known poses ([Synthetic scenes with known poses](#synthetic-scenes-with-known-poses)).
 
-Run it from the repository root. The script itself only needs Python ≥ 3.8, plus `conda` and `colmap` in the `PATH`: each step runs in the `envmapgs` environment through `conda run`.
+Run it from the repository root. The script itself only needs Python ≥ 3.8, plus `conda` and `colmap` in the `PATH`: the pipeline activates the `envmapgs` environment by itself and runs each step in it.
 
-**Use a new prompt where `envmapgs` was never activated** (e.g. a new *Anaconda Prompt*, which starts in `base`). Activating `envmapgs` runs the Visual Studio scripts, which make `PATH`, `INCLUDE` and `LIB` much longer, and `conda deactivate` does not shorten them again. Since `conda run` activates the environment once more for each step, Windows would then go over its command line limit and stop with `The input line is too long`. The pipeline checks this at start and stops at once with an explanation.
+**Use a new prompt where `envmapgs` was never activated** (e.g. a new *Anaconda Prompt*, which starts in `base`). Activating `envmapgs` runs the Visual Studio scripts, which make `PATH`, `INCLUDE` and `LIB` much longer, and `conda deactivate` does not shorten them again. Since the pipeline activates the environment once more, Windows would then go over its command line limit and stop with `The input line is too long`. The pipeline checks this at start and stops at once with an explanation.
 
 ### Run everything
 

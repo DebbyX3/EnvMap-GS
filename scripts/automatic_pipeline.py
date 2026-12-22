@@ -14,8 +14,8 @@ Phases (each one can be skipped, see --help):
   4. eval       : registration of the test images (or their known poses, --test_folder),
                   rendering, metrics
 
-Every step runs in the 'envmapgs' conda environment (envs/envmapgs.yml) through
-'conda run', so this script only needs a plain Python 3 to be launched. Each part
+Every step runs in the 'envmapgs' conda environment (envs/envmapgs.yml), activated by
+this script, which only needs a plain Python 3 to be launched. Each part
 can also run in its own environment, see the --conda_* options.
 
 The values computed in phase 2 (scene center, sphere radius, ...) are saved in
@@ -63,7 +63,7 @@ def check_shell(args):
     """Stop at once when 'conda run' would fail with 'The input line is too long' (Windows).
 
     Activating the environment runs the Visual Studio scripts (vcvarsall), which make PATH,
-    INCLUDE and LIB much longer. 'conda run' activates the environment again for every step:
+    INCLUDE and LIB much longer. The pipeline activates the environment with 'conda run':
     from a prompt where it is already active, or was active ('conda deactivate' does not
     remove the Visual Studio variables), cmd.exe goes over its 8191 characters limit.
     """
@@ -79,9 +79,34 @@ def check_shell(args):
     else:
         return
     raise PipelineError(
-        f"Cannot run the pipeline from this prompt: {reason}. Every step activates the environment again "
+        f"Cannot run the pipeline from this prompt: {reason}. The pipeline activates the environment again "
         "with 'conda run', and Windows would stop with 'The input line is too long'. Open a new Anaconda "
         "Prompt, do not activate any environment in it, and run the same command from there.")
+
+
+_activated = {}  # conda environment name -> (its Python, its variables)
+
+
+def activate(env):
+    """Python executable and variables of an activated conda environment.
+
+    The environment is activated once, with 'conda run', and reused by all the steps. On
+    Windows the activation also runs the Visual Studio scripts, which print hundreds of
+    lines: they are shown only if the activation fails.
+    """
+    if env not in _activated:
+        print(f"Activating the conda environment '{env}'...", flush=True)
+        marker = "__ACTIVATED__"
+        code = f"import json,os,sys;print('{marker}'+json.dumps([sys.executable,dict(os.environ)]))"
+        result = subprocess.run([conda_executable(), "run", "--no-capture-output", "-n", env, "python", "-c", code],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        output = result.stdout.decode("utf-8", errors="replace")
+        found = [line for line in output.splitlines() if line.startswith(marker)]
+        if result.returncode != 0 or not found:
+            print(output, flush=True)
+            raise PipelineError(f"Cannot activate the conda environment '{env}' (see the output above).")
+        _activated[env] = json.loads(found[-1][len(marker):])
+    return _activated[env]
 
 
 def run(env, script, args, cwd=None):
@@ -89,10 +114,11 @@ def run(env, script, args, cwd=None):
 
     Returns the '__KEY__:value' markers printed by the script, as a dict.
     """
-    cmd = [conda_executable(), "run", "--no-capture-output", "-n", env, "python", "-u", script, *[str(a) for a in args]]
-    print("$ " + subprocess.list2cmdline(cmd), flush=True)
+    python, env_variables = activate(env)
+    cmd = [python, "-u", script, *[str(a) for a in args]]
+    print(f"({env}) $ " + subprocess.list2cmdline(["python", *cmd[1:]]), flush=True)
 
-    child_env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    child_env = dict(env_variables, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
     markers = {}
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     pending = ""  # text after the last newline, kept to parse the markers line by line

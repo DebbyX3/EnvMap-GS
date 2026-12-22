@@ -18,7 +18,7 @@ Choose the foreground/background threshold Ri, in meters (paper, Sec. 3.1.2).
       - left/right arrow keys: previous/next image;
       - close the window, or press "Use this Ri", to confirm.
     It needs no keyboard input on the terminal, so it also works when started by
-    automatic_pipeline.py through 'conda run'.
+    automatic_pipeline.py.
 
 The value chosen is printed as '__THRESHOLD__:<Ri>' so that other scripts can parse it.
 """
@@ -107,15 +107,15 @@ def heuristic_threshold(samples, bin_size, fraction):
 
 
 def save_histogram(counts, edges, ri, fraction, plot_file, title):
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
+    # Not pyplot with matplotlib.use("Agg"): it would also disable the window of --mode interactive
+    from matplotlib.figure import Figure
 
     percent = 100.0 * counts / counts.sum()
     shown = edges[:-1] < max(4 * ri, 200)
     bin_size = edges[1] - edges[0]
 
-    fig, ax = plt.subplots(figsize=(10, 4.5))
+    fig = Figure(figsize=(10, 4.5))
+    ax = fig.subplots()
     ax.bar(edges[:-1][shown], percent[shown], width=bin_size, align="edge", color="#4C78A8", edgecolor="white")
     ax.axhline(100 * fraction, color="gray", linestyle="--", linewidth=1, label=f"{100 * fraction:g}% of the samples")
     ax.axvline(ri, color="#E45756", linewidth=2, label=f"Ri = {ri:g} m")
@@ -127,7 +127,6 @@ def save_histogram(counts, edges, ri, fraction, plot_file, title):
     fig.tight_layout()
     os.makedirs(os.path.dirname(os.path.abspath(plot_file)), exist_ok=True)
     fig.savefig(plot_file, dpi=120)
-    plt.close(fig)
     print(f"Histogram saved to {plot_file}")
 
 
@@ -145,6 +144,10 @@ class ThresholdPicker:
         self.index = len(items) // 2
 
         self.fig, (self.ax_img, self.ax_dfc) = plt.subplots(1, 2, figsize=(15, 6.5))
+        if self.fig.canvas.required_interactive_framework is None:
+            # Without a window plt.show() returns at once, and the initial Ri would pass for the chosen one
+            sys.exit(f"Cannot open the window to choose Ri: matplotlib is using the non-interactive backend "
+                     f"'{plt.get_backend()}'. Use --distance_threshold auto or a value in meters instead.")
         self.fig.subplots_adjust(bottom=0.2, top=0.88, wspace=0.08)
 
         box_ax = self.fig.add_axes([0.30, 0.05, 0.12, 0.06])
