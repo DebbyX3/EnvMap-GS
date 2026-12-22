@@ -59,6 +59,31 @@ def conda_executable():
     return conda
 
 
+def check_shell(args):
+    """Stop at once when 'conda run' would fail with 'The input line is too long' (Windows).
+
+    Activating the environment runs the Visual Studio scripts (vcvarsall), which make PATH,
+    INCLUDE and LIB much longer. 'conda run' activates the environment again for every step:
+    from a prompt where it is already active, or was active ('conda deactivate' does not
+    remove the Visual Studio variables), cmd.exe goes over its 8191 characters limit.
+    """
+    if os.name != "nt":
+        return
+    envs = {args.conda_3DGS_VR, args.conda_video_depth_anything, args.conda_gs, args.conda_gs_second_pass} - {None}
+    active = os.environ.get("CONDA_DEFAULT_ENV", "")
+    if active in envs or os.path.basename(active) in envs:
+        reason = f"the conda environment '{active}' is active in this prompt"
+    elif os.environ.get("VSCMD_VER"):
+        reason = ("this prompt still has the Visual Studio variables of an earlier activation "
+                  "('conda deactivate' does not remove them)")
+    else:
+        return
+    raise PipelineError(
+        f"Cannot run the pipeline from this prompt: {reason}. Every step activates the environment again "
+        "with 'conda run', and Windows would stop with 'The input line is too long'. Open a new Anaconda "
+        "Prompt, do not activate any environment in it, and run the same command from there.")
+
+
 def run(env, script, args, cwd=None):
     """Run 'python <script> <args>' in a conda environment, streaming its output.
 
@@ -552,6 +577,7 @@ def main():
     # The steps print progress bars and non-ASCII text: never crash on a console that cannot show them
     sys.stdout.reconfigure(errors="replace")
     args = parse_args()
+    check_shell(args)
     paths = Paths(args)
     if not args.skip_prepare_dataset:
         prepare_dataset(args, paths)

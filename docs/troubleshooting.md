@@ -20,6 +20,7 @@ The pipeline stops at the first failing step and prints which one. Look for the 
 | Problem | Solution |
 |---|---|
 | `'conda' not found` | run the pipeline from a shell where conda is initialized (e.g. *Anaconda Prompt*) |
+| `Cannot run the pipeline from this prompt`, or `The input line is too long` followed by `conda run ... failed` | `envmapgs` is active in the prompt, or was activated earlier in it (`conda deactivate` does not remove the Visual Studio variables it adds). Open a new *Anaconda Prompt*, do not activate any environment, and run the same command. See [Running the pipeline](pipeline.md#running-the-pipeline) |
 | `No images found in '.../all_imgs'` | put the images in the `all_imgs` subfolder of the scene folder, see [Preparing a scene](pipeline.md#preparing-a-scene) |
 | COLMAP fails or is not found | check `colmap -h`, or pass `--colmap_executable "C:/path/to/colmap.exe"` |
 | COLMAP registers only a few images | use more images, with more overlap between consecutive ones (the scenes of the paper have 240–600 images) |
